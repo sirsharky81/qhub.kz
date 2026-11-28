@@ -34,7 +34,12 @@ const VDC_MIDPOINT_ROUTINE_HEX = [
   "31010208",
 ] as const;
 
-async function openSubaruModuleSession(elm: Elm327Client, tx: number, rx: number): Promise<void> {
+async function openSubaruModuleSession(
+  elm: Elm327Client,
+  tx: number,
+  rx: number,
+  nTaHex?: string | null,
+): Promise<void> {
   try {
     await elm.sendCommand("ATS1");
     await elm.sendCommand("ATH0");
@@ -42,11 +47,14 @@ async function openSubaruModuleSession(elm: Elm327Client, tx: number, rx: number
   } catch {
     /* ignore */
   }
-  await elm.setCanHeader(tx, rx);
+  await elm.setCanHeader(tx, rx, nTaHex);
   const txHex = tx.toString(16).padStart(3, "0").toUpperCase();
+  const cleanExt = nTaHex
+    ? nTaHex.replace(/[^0-9A-Fa-f]/g, "").toUpperCase().padStart(2, "0").slice(-2)
+    : null;
   try {
     await elm.sendCommand(`ATFCSH${txHex}`);
-    await elm.sendCommand("ATFCSD30080A");
+    await elm.sendCommand(cleanExt ? `ATFCSD${cleanExt}30080A` : "ATFCSD30080A");
     await elm.sendCommand("ATFCSM1");
   } catch {
     /* simple adapters */
@@ -318,14 +326,14 @@ export const SUBARU_SERVICE_ACTIONS: readonly SubaruServiceActionSpec[] = [
     id: "tpms-read-id-status",
     utilityId: "util-tpms-inspection",
     srpPrefix: "TPM",
-    titleRu: "Инспекция приёмника TPMS в BIU и запуск опроса датчиков (TPM-001 / TPM-003.srp · 752)",
-    buttonLabelRu: "Опросить приёмник и датчики TPMS (752)",
-    txHex: "752",
-    rxHex: "75A",
-    serviceBadge: "UDS 22 / 31 01 A000",
+    titleRu: "Инспекция приёмника TPMS и чтение 4 колёс FL/FR/RR/RL (TPM-001 / TPM-003.srp · 753)",
+    buttonLabelRu: "Опросить приёмник и 4 колеса TPMS (753)",
+    txHex: "753",
+    rxHex: "75B",
+    serviceBadge: "UDS 22 1022 / 1021 / 1028",
     warningRu:
-      "Зажигание IG ON. Опрашивает регистры давления колёс 1–4 (1021–1024), питание BIU (101B) и штатную рутину TPM-001/003.srp (31 01 A0 00 → 31 03 A0 00).",
-    candidatePayloads: ["221021", "221022", "221023", "221024", "22101B", "3101A000"],
+      "Зажигание IG ON. Читает на блоке TPMS (753 → 75B) давления 4 шин в порядке FL/FR/RR/RL (DID 1022), статусы/батареи 4 датчиков (DID 1021), ID 4 прописанных датчиков (DID 1028) и состояние лампы (DID 102A).",
+    candidatePayloads: ["221022", "221021", "221028", "22102A", "22F18E", "3101A000"],
   },
   {
     id: "iss-battery-reset",
@@ -357,14 +365,14 @@ export const SUBARU_SERVICE_ACTIONS: readonly SubaruServiceActionSpec[] = [
     id: "dms-seat-memory-read",
     utilityId: "util-dms-driverfocus",
     srpPrefix: "DMS / PSM / DMI",
-    titleRu: "Опрос профилей камеры DriverFocus DMS и памяти сидений/зеркал PSM/DMI (DMS-001..003, PSM-001..004, DMI-001..004.srp · 0x10081624)",
-    buttonLabelRu: "Опросить профили DMS и память сидений (763)",
-    txHex: "763",
-    rxHex: "76B",
+    titleRu: "Опрос камеры DriverFocus DMS (704 → 70C · DMS-001..003.srp)",
+    buttonLabelRu: "Опросить камеру DriverFocus DMS (704)",
+    txHex: "704",
+    rxHex: "70C",
     serviceBadge: "UDS 22",
     warningRu:
-      "Зажигание IG ON. Читает регистры DMS-001.srp (1060, 1061) и таблицы DID памяти сидений/зеркал из FHIUtilityCtrlNK.dll (3201..3206, 350B..3510, 142A..142E, 145E..1466).",
-    candidatePayloads: ["221060", "221061", "223201", "223202", "22350B", "22350C", "22142A", "22145E", "22F18E"],
+      "Зажигание IG ON. Читает регистры камеры мониторинга водителя DriverFocus (704 → 70C): угол поворота лица, состояние глаз, профиль водителя и паспорт блока.",
+    candidatePayloads: ["221021", "221022", "221023", "221027", "221060", "221061", "22F18E"],
   },
   {
     id: "rab-sonar-history",
@@ -549,6 +557,7 @@ export async function executeSubaruUdsProcedure(
   options: {
     txHex: string;
     rxHex: string;
+    nTaHex?: string;
     payloads: readonly string[];
     stopOnWriteSuccess?: boolean;
     requireCgwFilterRemove?: boolean;
@@ -558,7 +567,7 @@ export async function executeSubaruUdsProcedure(
 ): Promise<SubaruUdsProcedureResult> {
   const cleanTx = options.txHex.trim().toUpperCase();
   const cleanRx = options.rxHex.trim().toUpperCase();
-  const targets = getSubaruCandidateCanTargets(cleanTx, cleanRx);
+  const targets = getSubaruCandidateCanTargets(cleanTx, cleanRx, options.nTaHex);
   const steps: string[] = [];
   const decodedSummaries: string[] = [];
 
@@ -586,7 +595,7 @@ export async function executeSubaruUdsProcedure(
     const tx = Number.parseInt(tTx, 16);
     const rx = Number.parseInt(tRx, 16);
     try {
-      await openSubaruModuleSession(elm, tx, rx);
+      await openSubaruModuleSession(elm, tx, rx, target.nTaHex);
       steps.push(`${tTx}→${tRx}: Открыта расширенная диагностическая сессия (10 03)`);
     } catch (e) {
       steps.push(
@@ -625,7 +634,7 @@ export async function executeSubaruUdsProcedure(
               maxAesAttempts: 12,
             });
             if (sa.unlocked) {
-              await openSubaruModuleSession(elm, tx, rx);
+              await openSubaruModuleSession(elm, tx, rx, target.nTaHex);
               raw = await elm.sendPayload(payloadHex, 8_000);
               cleanRaw = raw.replace(/>/g, "").trim();
               parsed = parseUdsResponse(raw, sid);

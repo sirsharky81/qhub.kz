@@ -390,7 +390,7 @@ export default function ObdDiagClient({
               setTab("brand-diag");
             }}
           >
-            {isMitsuMode ? "MMC Блоки" : "Subaru SSM4"}
+            {isMitsuMode ? "MMC Блоки" : "Diagnostic"}
           </TabButton>
           {isMitsuMode ? (
             <Link

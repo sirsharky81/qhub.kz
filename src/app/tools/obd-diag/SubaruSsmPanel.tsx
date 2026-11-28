@@ -11,8 +11,10 @@ import {
   SUBARU_ALL_DTC_TARGETS,
   classifySubaruDtcStatus,
   decodeSubaruVinInfo,
+  getSubaruCandidateCanTargets,
   isSubaruTxSafeToClear,
   pickSubaruSystemReport,
+  subaruTargetReportKey,
 } from "@/lib/obd/subaru-ssm4-modules";
 import { parseUdsResponse } from "@/lib/obd/uds";
 import { SubaruAllFaultsView } from "./subaru/SubaruAllFaultsView";
@@ -195,7 +197,7 @@ export function SubaruSsmPanel({
           setScanDoneCount(partial.length);
           const nextMap: Record<string, ModuleDtcReport> = {};
           for (const rep of partial) {
-            nextMap[rep.txHex.toUpperCase()] = rep;
+            nextMap[subaruTargetReportKey(rep.txHex, rep.nTaHex)] = rep;
           }
           setReportsByTx((prev) => ({ ...prev, ...nextMap }));
         },
@@ -220,36 +222,49 @@ export function SubaruSsmPanel({
     stopScanRef.current = true;
   };
 
-  const handleScanSingle = async (txHex: string, rxHex: string, title: string) => {
+  const handleScanSingle = async (
+    txHex: string,
+    rxHex: string,
+    title: string,
+    nTaHex?: string,
+  ) => {
     if (!ready || scanning) return;
     setBusy(true);
     setError(null);
     try {
-      const txNum = Number.parseInt(txHex, 16);
-      const rxNum = Number.parseInt(rxHex, 16);
-      const matchedTarget = SUBARU_ALL_DTC_TARGETS.find((t) => t.tx === txNum);
+      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex);
+      const scanTargets = candidatePairs.map((pair) => {
+        const txNum = Number.parseInt(pair.txHex, 16);
+        const rxNum = Number.parseInt(pair.rxHex, 16);
+        const matchedTarget = pair.nTaHex
+          ? undefined
+          : SUBARU_ALL_DTC_TARGETS.find((t) => t.tx === txNum);
+        return {
+          tx: txNum,
+          rx: rxNum,
+          nTaHex: pair.nTaHex,
+          title,
+          safetyCritical: matchedTarget?.safetyCritical ?? !isSubaruTxSafeToClear(pair.txHex),
+          canSafeClear: matchedTarget?.canSafeClear ?? isSubaruTxSafeToClear(pair.txHex),
+          mode03Fallback: !pair.nTaHex && (txNum === 0x7e0 || txNum === 0x7e1),
+          mitsubishiKwp: false,
+        };
+      });
       const reports = await session.scanAllModuleDtcs(
         "6",
         undefined,
         undefined,
-        [
-          {
-            tx: txNum,
-            rx: rxNum,
-            title,
-            safetyCritical: matchedTarget?.safetyCritical ?? !isSubaruTxSafeToClear(txHex),
-            canSafeClear: matchedTarget?.canSafeClear ?? isSubaruTxSafeToClear(txHex),
-            mode03Fallback: txNum === 0x7e0 || txNum === 0x7e1,
-            mitsubishiKwp: false,
-          },
-        ],
+        scanTargets,
         "subaru",
       );
-      if (reports[0]) {
-        setReportsByTx((prev) => ({
-          ...prev,
-          [reports[0]!.txHex.toUpperCase()]: reports[0]!,
-        }));
+      if (reports.length > 0) {
+        setReportsByTx((prev) => {
+          const next = { ...prev };
+          for (const rep of reports) {
+            next[subaruTargetReportKey(rep.txHex, rep.nTaHex)] = rep;
+          }
+          return next;
+        });
       }
     } catch (err) {
       onActivity?.("scan-fail");
@@ -259,40 +274,62 @@ export function SubaruSsmPanel({
     }
   };
 
-  const handleClearSingle = async (txHex: string, rxHex: string, title: string) => {
+  const handleClearSingle = async (
+    txHex: string,
+    rxHex: string,
+    title: string,
+    nTaHex?: string,
+  ) => {
     if (!ready || scanning) return;
     setBusy(true);
     setError(null);
     onActivity?.("clear");
     try {
-      await session.clearModuleDtcsSafe("6", txHex, rxHex);
+      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex);
+      let clearedAny = false;
+      let lastClearErr: unknown = null;
+      for (const pair of candidatePairs) {
+        try {
+          await session.clearModuleDtcsSafe("6", pair.txHex, pair.rxHex, pair.nTaHex);
+          clearedAny = true;
+        } catch (e) {
+          lastClearErr = e;
+        }
+      }
+      if (!clearedAny && lastClearErr) {
+        throw lastClearErr;
+      }
       setStatusMsg(`Ошибки блока «${title}» успешно очищены.`);
       onActivity?.("clear-ok");
-      // Re-scan single module immediately after clear
-      const txNum = Number.parseInt(txHex, 16);
-      const rxNum = Number.parseInt(rxHex, 16);
+      // Re-scan module candidates immediately after clear
       const reports = await session.scanAllModuleDtcs(
         "6",
         undefined,
         undefined,
-        [
-          {
+        candidatePairs.map((pair) => {
+          const txNum = Number.parseInt(pair.txHex, 16);
+          const rxNum = Number.parseInt(pair.rxHex, 16);
+          return {
             tx: txNum,
             rx: rxNum,
+            nTaHex: pair.nTaHex,
             title,
             safetyCritical: false,
             canSafeClear: true,
-            mode03Fallback: txNum === 0x7e0 || txNum === 0x7e1,
+            mode03Fallback: !pair.nTaHex && (txNum === 0x7e0 || txNum === 0x7e1),
             mitsubishiKwp: false,
-          },
-        ],
+          };
+        }),
         "subaru",
       );
-      if (reports[0]) {
-        setReportsByTx((prev) => ({
-          ...prev,
-          [reports[0]!.txHex.toUpperCase()]: reports[0]!,
-        }));
+      if (reports.length > 0) {
+        setReportsByTx((prev) => {
+          const next = { ...prev };
+          for (const rep of reports) {
+            next[subaruTargetReportKey(rep.txHex, rep.nTaHex)] = rep;
+          }
+          return next;
+        });
       }
     } catch (err) {
       onActivity?.("clear-fail");
@@ -538,8 +575,12 @@ export function SubaruSsmPanel({
             setBusy={setBusy}
             setError={setError}
             report={pickSubaruSystemReport(selectedSystem, reportsByTx)}
-            onScanSingle={(tx, rx, title) => void handleScanSingle(tx, rx, title)}
-            onClearSingle={(tx, rx, title) => void handleClearSingle(tx, rx, title)}
+            onScanSingle={(tx, rx, title, nTaHex) =>
+              void handleScanSingle(tx, rx, title, nTaHex)
+            }
+            onClearSingle={(tx, rx, title, nTaHex) =>
+              void handleClearSingle(tx, rx, title, nTaHex)
+            }
             onBackToList={() => setSelectedSystemId(null)}
           />
         ) : (

@@ -134,10 +134,10 @@ export default function CanUdsPanel({
   const [mitsuTcmLive, setMitsuTcmLive] = useState(false);
   const stopMitsuTcmRef = useRef(false);
 
-  // TPMS (773 / 600 / 752) state + wheel order persistence
-  const [tpmsTarget, setTpmsTarget] = useState<"mitsubishi-773" | "mitsubishi-600" | "subaru-752">(
-    brand === "subaru" ? "subaru-752" : "mitsubishi-773",
-  );
+  // TPMS (773 / 600 / 753) state + wheel order persistence
+  const [tpmsTarget, setTpmsTarget] = useState<
+    "mitsubishi-773" | "mitsubishi-600" | "subaru-753" | "subaru-752"
+  >(brand === "subaru" ? "subaru-753" : "mitsubishi-773");
   const [tpmsReport, setTpmsReport] = useState<TpmsModuleReport | null>(null);
   const [tpmsUnit, setTpmsUnit] = useState<"bar" | "kpa" | "psi">("bar");
   const [tpmsWheelMap, setTpmsWheelMap] = useState<Record<TpmsWheelPosition, number>>({
@@ -555,35 +555,49 @@ export default function CanUdsPanel({
           }
         }
 
-        // Probe SGP BIU / TPMS Tire Pressures (752 -> 75A)
-        let opened752 = false;
+        // Probe Official Subaru TPMS Tire Pressures on 753 -> 75B (DID 1022: FL, FR, RR, RL)
+        let opened753 = false;
         try {
-          const r10 = await session.sendUds("6", "752", "75A", "10 03", false);
-          if (r10.parsed.kind === "positive") opened752 = true;
+          let res1022 = await session.sendUds("6", "753", "75B", "22 1022", false);
+          if (res1022.parsed.kind !== "positive") {
+            const r10 = await session.sendUds("6", "753", "75B", "10 03", false);
+            if (r10.parsed.kind === "positive") opened753 = true;
+            res1022 = await session.sendUds("6", "753", "75B", "22 1022", false);
+          }
+          if (res1022.parsed.kind === "positive" && res1022.parsed.payload.length >= 6) {
+            const slots = [
+              "FL (переднее левое)",
+              "FR (переднее правое)",
+              "RR (заднее правое)",
+              "RL (заднее левое)",
+            ] as const;
+            for (let idx = 0; idx < 4; idx++) {
+              const rawVal = res1022.parsed.payload[2 + idx]!;
+              if (rawVal === 0xff) {
+                udsRows.push({
+                  name: `Шина ${slots[idx]} (753 · 22 1022)`,
+                  value: "— (ожидание датчика)",
+                  unit: "",
+                });
+              } else {
+                const kpa = rawVal * 1.379;
+                const bar = (kpa / 100).toFixed(2);
+                const psi = (rawVal * 0.2).toFixed(1);
+                udsRows.push({
+                  name: `Шина ${slots[idx]} (753 · 22 1022)`,
+                  value: `${bar} бар (${Math.round(kpa)} кПа / ${psi} PSI)`,
+                  unit: "",
+                });
+              }
+            }
+            setCatalog([...udsRows]);
+          }
         } catch {
           /* ignore */
         }
-        for (const [idx, didHex] of (["1021", "1022", "1023", "1024"] as const).entries()) {
+        if (opened753) {
           try {
-            const res = await session.sendUds("6", "752", "75A", `22 ${didHex}`, false);
-            if (res.parsed.kind === "positive" && res.parsed.payload.length >= 3) {
-              const rawVal = res.parsed.payload[2]!;
-              const bar = (rawVal * 0.01379).toFixed(2);
-              const psi = (rawVal * 0.2).toFixed(1);
-              udsRows.push({
-                name: `Давление шины ${idx + 1} (752 · 22 ${didHex})`,
-                value: `${bar} бар (${psi} PSI) [0x${rawVal.toString(16).toUpperCase()}=${rawVal}]`,
-                unit: "",
-              });
-              setCatalog([...udsRows]);
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-        if (opened752) {
-          try {
-            await session.sendUds("6", "752", "75A", "10 01", false);
+            await session.sendUds("6", "753", "75B", "10 01", false);
           } catch {
             /* ignore */
           }
@@ -630,7 +644,7 @@ export default function CanUdsPanel({
             ? udsRows
             : [
                 {
-                  name: "Subaru SGP (7E1 / 7A2 / 752 / 783)",
+                  name: "Subaru SGP (7E1 / 7A3 / 7A2 / 753 / 783)",
                   value: "Нет ответа — проверьте зажигание ON",
                   unit: "",
                 },
@@ -945,7 +959,7 @@ export default function CanUdsPanel({
   };
 
   const readTpmsOnce = async (
-    targetOverride?: "mitsubishi-773" | "mitsubishi-600" | "subaru-752",
+    targetOverride?: "mitsubishi-773" | "mitsubishi-600" | "subaru-753" | "subaru-752",
   ) => {
     const activeTarget = targetOverride ?? tpmsTarget;
     if (targetOverride) setTpmsTarget(targetOverride);
@@ -1440,7 +1454,7 @@ export default function CanUdsPanel({
                 </div>
                 <p className="mt-0.5 text-[11px] text-gray-500">
                   {brand === "subaru"
-                    ? "Subaru SGP (`752 → 75A`). Поддерживается перестановка позиций колёс после шиномонтажа."
+                    ? "Subaru TPMS (`753 → 75B`, 4 колеса FL / FR / RR / RL + ID датчиков). Поддерживается перестановка позиций колёс после шиномонтажа."
                     : "Давление в шинах Pajero Sport, Outlander и ASX. Поддерживается перестановка позиций колёс после шиномонтажа."}
                 </p>
               </div>
@@ -1494,14 +1508,14 @@ export default function CanUdsPanel({
                 <button
                   type="button"
                   disabled={hwBusy || monitoring}
-                  onClick={() => void readTpmsOnce("subaru-752")}
+                  onClick={() => void readTpmsOnce("subaru-753")}
                   className={`rounded-xl px-2.5 py-2.5 text-xs font-semibold disabled:opacity-40 ${
-                    tpmsTarget === "subaru-752"
+                    tpmsTarget === "subaru-753" || tpmsTarget === "subaru-752"
                       ? "bg-gray-900 text-white"
                       : "border border-gray-300 bg-gray-50 text-gray-800"
                   }`}
                 >
-                  Subaru SGP (752)
+                  Subaru TPMS (753)
                 </button>
               )}
             </div>
@@ -1608,7 +1622,7 @@ export default function CanUdsPanel({
             </div>
             <p className="mt-1 text-xs text-gray-700">
               {brand === "subaru"
-                ? "Сводка рабочих параметров без затрагивания подушек (SRS) и тормозов (ABS): давление в шинах TPMS (`752`), температуры ДВС/КПП и каналы силовой установки (`7A2` / `7E1`), напряжение бортсети и датчики баков (`783`), параметры ДВС (`7E0`)."
+                ? "Сводка рабочих параметров без затрагивания подушек (SRS) и тормозов (ABS): давление в 4 шинах TPMS (`753`), температуры ДВС/КПП и каналы силовой установки (`7A2` / `7A3` / `7E1`), напряжение бортсети и датчики баков (`783`), параметры ДВС (`7E0`)."
                 : "Сводка рабочих параметров двигателя и коробки. Команды записи не отправляются."}
             </p>
             <div className="mt-2.5 grid grid-cols-2 gap-2">
@@ -1775,7 +1789,7 @@ export default function CanUdsPanel({
             </div>
             <p className="mt-1 text-xs text-gray-500">
               {brand === "subaru"
-                ? "Опрашивает блоки Subaru (`UDS 19 02 FF` и `OBD Mode 03`): ДВС `7E0`, КПП `7E1`, силовая `7A2`, приборка `783`, BIU/TPMS `752`, климат `7C4`, сонары `786`, EPS `746`, EyeSight `787`, ABS `7B0`, SRS `780`. Сброс DTC (`14 FF FF FF`) доступен для всех этих блоков."
+                ? "Опрашивает блоки Subaru (`UDS 19 02 FF` и `OBD Mode 03`): ДВС `7E0`, КПП `7E1`/`7A3`, силовая `7A2`, приборка `783`, кузов BIU `752`, шины TPMS `753`, климат `7C4`, сонары `786`, EPS `746`, EyeSight `787`, ABS `7B0`, SRS `780`. Сброс DTC (`14 FF FF FF`) доступен для всех этих блоков."
                 : "Опрашивает блоки Mitsubishi: двигатель, коробку, кузов, приборку, датчики шин и климат. Ошибки подушек, ABS и датчика угла руля только читаются."}
             </p>
 
@@ -2120,7 +2134,7 @@ export default function CanUdsPanel({
             <div className="text-xs font-medium text-gray-700">Заводские таблицы (1 нажатие)</div>
             <p className="mt-1 text-xs text-gray-500">
               {brand === "subaru"
-                ? "Subaru ДВС (`7E0` SSM `A8`), Subaru SGP (`7E1` КПП + `7A2` 2.4 TURBO + `752` Шины TPMS + `783` Приборка)."
+                ? "Subaru ДВС (`7E0` SSM `A8`), Subaru SGP (`7E1`/`7A3` КПП + `7A2` 2.4 TURBO + `753` Шины TPMS + `783` Приборка)."
                 : "Pajero."}
             </p>
             <div className="mt-2 grid grid-cols-2 gap-2">

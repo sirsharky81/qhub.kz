@@ -901,10 +901,15 @@ describe("sendUds gate", () => {
     expect(formatUdsPayload([0x10, 0x41, 0xff, 0xe2], 0x22, "746")).toContain("-3.0°");
     expect(formatUdsPayload([0x10, 0x41, 0x00, 0x00], 0x22, "746")).toContain("0.0°");
 
-    // 752 DID 1021: 0xA4 = 2.26 bar (32.8 PSI); 0xE6 = 230 kPa for metric cars
-    expect(formatUdsPayload([0x10, 0x21, 0xa4], 0x22, "752")).toContain("2.26 бар");
-    expect(formatUdsPayload([0x10, 0x21, 0xe6], 0x22, "752")).toContain("2.30 бар");
-    expect(formatUdsPayload([0x10, 0x21, 0x00, 0xe6], 0x22, "752")).toContain("2.30 бар");
+    // Official SSM4 12201_DTM.xml BIU 752 DID 1021: BATT Control Voltage (raw * 0.0843 V), NOT TPMS!
+    expect(formatUdsPayload([0x10, 0x21, 0xa6], 0x22, "752")).toContain("13.99 В");
+    // Official SSM4 12073_DTM.xml TPMS 753 DID 1022: 4 wheels FL, FR, RR, RL (raw * 1.379 kPa)
+    expect(formatUdsPayload([0x10, 0x22, 0xa4, 0xa5, 0xa6, 0xa7], 0x22, "753")).toContain(
+      "FL=2.26 бар",
+    );
+    expect(formatUdsPayload([0x10, 0x22, 0xa4, 0xa5, 0xa6, 0xa7], 0x22, "753")).toContain(
+      "RL=2.30 бар",
+    );
     expect(formatUdsPayload([0x10, 0x17, 0x55], 0x22, "7E1")).toContain("35 °C");
     expect(formatUdsPayload([0x10, 0xd2, 0x5f], 0x22, "7A3")).toContain("45 °C");
     expect(formatUdsPayload([0x10, 0x3d, 0x04, 0xb2], 0x22, "7A2")).toContain("не температура CVTF");

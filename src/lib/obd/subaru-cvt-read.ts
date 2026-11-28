@@ -25,9 +25,9 @@ export interface SubaruCvtFluidReading {
  */
 const CVT_SOURCES: { tx: number; rx: number; did: string; title: string }[] = [
   { tx: 0x7a3, rx: 0x7ab, did: "10D2", title: "TCM 7A3 · DID 10D2" },
+  { tx: 0x7e1, rx: 0x7e9, did: "10D2", title: "TCM 7E1 · DID 10D2" },
   { tx: 0x7a3, rx: 0x7ab, did: "1017", title: "TCM 7A3 · DID 1017" },
   { tx: 0x7e1, rx: 0x7e9, did: "1017", title: "TCM 7E1 · DID 1017" },
-  { tx: 0x7e1, rx: 0x7e9, did: "10D2", title: "TCM 7E1 · DID 10D2" },
 ];
 
 function dataHex(data: number[]): string {
@@ -106,12 +106,43 @@ async function readCoolantC(elm: Elm327Client): Promise<number | null> {
   }
 }
 
-async function readTcmVolts(elm: Elm327Client): Promise<string | null> {
-  const read = await readUdsDid(elm, 0x7e1, 0x7e9, "101B");
-  if (!read.data || read.data.length < 2) return null;
-  const mv = (read.data[0]! << 8) | read.data[1]!;
-  if (mv < 5000 || mv > 18000) return null;
-  return `${(mv / 1000).toFixed(2)} В (${mv} мВ)`;
+async function readTcmVolts(
+  elm: Elm327Client,
+  preferredTx: number = 0x7e1,
+  preferredRx: number = 0x7e9,
+): Promise<string | null> {
+  const pairs: Array<[number, number]> =
+    preferredTx === 0x7a3
+      ? [
+          [0x7a3, 0x7ab],
+          [0x7e1, 0x7e9],
+        ]
+      : [
+          [0x7e1, 0x7e9],
+          [0x7a3, 0x7ab],
+        ];
+
+  for (const [tx, rx] of pairs) {
+    // Official SSM4 12022_DTM.xml DID $12E2: Battery Voltage = 1 byte * 0.08 V
+    const r12e2 = await readUdsDid(elm, tx, rx, "12E2");
+    if (r12e2.data && r12e2.data.length >= 1) {
+      const v = r12e2.data[0]! * 0.08;
+      if (v >= 5 && v <= 18) {
+        return `${v.toFixed(2)} В`;
+      }
+    }
+    // UDS $F442 / legacy $101B: 2-byte millivolts
+    for (const did of ["F442", "101B"] as const) {
+      const read = await readUdsDid(elm, tx, rx, did);
+      if (read.data && read.data.length >= 2) {
+        const mv = (read.data[0]! << 8) | read.data[1]!;
+        if (mv >= 5000 && mv <= 18000) {
+          return `${(mv / 1000).toFixed(2)} В (${mv} мВ)`;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -134,7 +165,7 @@ export async function readSubaruCvtFluidTemp(elm: Elm327Client): Promise<SubaruC
       failures.push(`${src.title}: байт ${dataHex(read.data)} вне шкалы A−50`);
       continue;
     }
-    const tcmVolts = await readTcmVolts(elm);
+    const tcmVolts = await readTcmVolts(elm, src.tx, src.rx);
     return {
       tempC: temp.celsius,
       source: src.title,

@@ -6,6 +6,7 @@ import type { Ssm4SystemEntry } from "@/lib/obd/subaru-ssm4-catalog";
 import {
   formatSubaruUserValue,
   getSubaruCandidateCanTargets,
+  subaruTargetReportKey,
   type SubaruActiveTestItem,
   type SubaruCanTargetPair,
   type SubaruCancelCodeSpec,
@@ -60,8 +61,9 @@ export function SubaruFunctionPageView({
     if (!ready || monitorList.length === 0) return;
     setBusy(true);
     setError(null);
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex);
+    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
     const opened = new Map<string, SubaruCanTargetPair>();
+    const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
       if (system.txHex.trim().toUpperCase() === "787") {
         await session.prepareSubaruGateway();
@@ -73,22 +75,29 @@ export function SubaruFunctionPageView({
         const isObd = cleanDid.startsWith("F4") && cleanDid.length === 4;
         const cmd = isObd ? `01 ${cleanDid.slice(2)}` : `22 ${cleanDid.slice(0, 2)} ${cleanDid.slice(2)}`;
         const sid = isObd ? 0x01 : 0x22;
-        const order = [preferred, ...candidates.filter((c) => c.txHex !== preferred.txHex)];
+        const order = [preferred, ...candidates.filter((c) => targetKey(c) !== targetKey(preferred))];
         let text = "Нет ответа";
         let sawNegative = false;
         let lastErr: string | null = null;
         for (const target of order) {
-          const key = `${target.txHex}->${target.rxHex}`;
+          const key = targetKey(target);
           if (!opened.has(key)) {
             opened.set(key, target);
             try {
-              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false);
+              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
             } catch {
               /* optional */
             }
           }
           try {
-            const { parsed } = await session.sendUds("6", target.txHex, target.rxHex, cmd, false);
+            const { parsed } = await session.sendUds(
+              "6",
+              target.txHex,
+              target.rxHex,
+              cmd,
+              false,
+              target.nTaHex,
+            );
             if (parsed.kind === "positive") {
               preferred = target;
               text = formatSubaruUserValue(parsed.payload, sid, target.txHex);
@@ -112,7 +121,7 @@ export function SubaruFunctionPageView({
     } finally {
       for (const target of opened.values()) {
         try {
-          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false);
+          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false, target.nTaHex);
         } catch {
           /* ignore */
         }
@@ -139,6 +148,7 @@ export function SubaruFunctionPageView({
         const res = await session.runSubaruUdsProcedure({
           txHex: item.txHex,
           rxHex: item.rxHex,
+          nTaHex: item.nTaHex ?? system.nTaHex,
           payloads: item.payloads,
           stopOnWriteSuccess: item.stopOnWriteSuccess ?? true,
           requireCgwFilterRemove: item.requireCgwFilterRemove ?? false,
@@ -168,6 +178,7 @@ export function SubaruFunctionPageView({
         const res = await session.runSubaruUdsProcedure({
           txHex: item.txHex,
           rxHex: item.rxHex,
+          nTaHex: system.nTaHex,
           payloads: item.onPayloads,
           stopOnWriteSuccess: true,
           autoSecurityAccess: true,
@@ -180,6 +191,7 @@ export function SubaruFunctionPageView({
         const res = await session.runSubaruUdsProcedure({
           txHex: item.txHex,
           rxHex: item.rxHex,
+          nTaHex: system.nTaHex,
           payloads: item.offPayloads,
           stopOnWriteSuccess: true,
           autoSecurityAccess: true,
@@ -190,8 +202,9 @@ export function SubaruFunctionPageView({
         });
       }
       if (item.monitorDids.length > 0) {
-        const candidates = getSubaruCandidateCanTargets(item.txHex, item.rxHex);
+        const candidates = getSubaruCandidateCanTargets(item.txHex, item.rxHex, system.nTaHex);
         const opened = new Map<string, SubaruCanTargetPair>();
+        const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
         let preferred = candidates[0]!;
         try {
           if (item.txHex.trim().toUpperCase() === "787") {
@@ -203,20 +216,27 @@ export function SubaruFunctionPageView({
             const isObd = cleanDid.startsWith("F4") && cleanDid.length === 4;
             const cmd = isObd ? `01 ${cleanDid.slice(2)}` : `22 ${cleanDid.slice(0, 2)} ${cleanDid.slice(2)}`;
             const sid = isObd ? 0x01 : 0x22;
-            const order = [preferred, ...candidates.filter((c) => c.txHex !== preferred.txHex)];
+            const order = [preferred, ...candidates.filter((c) => targetKey(c) !== targetKey(preferred))];
             let text = "Нет ответа / отказ";
             for (const target of order) {
-              const key = `${target.txHex}->${target.rxHex}`;
+              const key = targetKey(target);
               if (!opened.has(key)) {
                 opened.set(key, target);
                 try {
-                  await session.sendUds("6", target.txHex, target.rxHex, "10 03", false);
+                  await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
                 } catch {
                   /* ignore */
                 }
               }
               try {
-                const { parsed } = await session.sendUds("6", target.txHex, target.rxHex, cmd, false);
+                const { parsed } = await session.sendUds(
+                  "6",
+                  target.txHex,
+                  target.rxHex,
+                  cmd,
+                  false,
+                  target.nTaHex,
+                );
                 if (parsed.kind === "positive") {
                   preferred = target;
                   text = formatSubaruUserValue(parsed.payload, sid, target.txHex);
@@ -238,7 +258,7 @@ export function SubaruFunctionPageView({
         } finally {
           for (const target of opened.values()) {
             try {
-              await session.sendUds("6", target.txHex, target.rxHex, "10 01", false);
+              await session.sendUds("6", target.txHex, target.rxHex, "10 01", false, target.nTaHex);
             } catch {
               /* ignore */
             }
@@ -260,6 +280,7 @@ export function SubaruFunctionPageView({
       const res = await session.runSubaruUdsProcedure({
         txHex: item.txHex,
         rxHex: item.rxHex,
+        nTaHex: system.nTaHex,
         payloads: item.readPayloads,
         stopOnWriteSuccess: false,
         requireCgwFilterRemove: item.txHex === "787",

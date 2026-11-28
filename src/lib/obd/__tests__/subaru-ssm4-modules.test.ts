@@ -201,4 +201,42 @@ describe("subaru-ssm4-modules", () => {
     );
     expect(picked?.txHex).toBe("7A3");
   });
+
+  it("isolates Data Monitor signals per SSM4 ECU block (TPMS 4 wheels on 753, zero TPMS on BIU 752, ISO-TP N_TA on 750)", () => {
+    const profiles = getAllSubaruBlockProfiles();
+    expect(profiles).toHaveLength(40);
+
+    for (const p of profiles) {
+      if (p.system.id === "sys-sas" || p.system.id === "sys-eam") {
+        expect(p.signals.length, `${p.system.id} has no DTM in SSM4`).toBe(0);
+      } else {
+        expect(p.signals.length, `${p.system.id} should have verified DTM signals`).toBeGreaterThan(0);
+      }
+    }
+
+    const tpm = getSubaruBlockProfile(SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-tpm")!);
+    expect(tpm.system.txHex).toBe("753");
+    expect(tpm.signals.map((s) => s.id).slice(0, 4)).toEqual([
+      "tpm-fl-pressure",
+      "tpm-fr-pressure",
+      "tpm-rr-pressure",
+      "tpm-rl-pressure",
+    ]);
+
+    const biu = getSubaruBlockProfile(SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-biu")!);
+    expect(biu.system.txHex).toBe("752");
+    expect(biu.signals.some((s) => /tpms|tire|шин/i.test(`${s.nameEn} ${s.nameRu}`))).toBe(false);
+    expect(formatSubaruUserValue([0x10, 0x21, 166], 0x22, "752")).toBe("13.99 В");
+    expect(formatSubaruUserValue([0x10, 0x22, 160, 165, 170, 175], 0x22, "753")).toContain("FL: 2.21 бар");
+
+    // ISO-TP Extended sub-bus nodes on 750 keep their exact N_TA and do not collide
+    const immb = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-immb")!;
+    expect(getSubaruCandidateCanTargets(immb.txHex, immb.rxHex, immb.nTaHex)).toEqual([
+      { txHex: "750", rxHex: "769", nTaHex: "C1" },
+    ]);
+    const pwd = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-pwd")!;
+    expect(getSubaruCandidateCanTargets(pwd.txHex, pwd.rxHex, pwd.nTaHex)).toEqual([
+      { txHex: "750", rxHex: "758", nTaHex: "90" },
+    ]);
+  });
 });

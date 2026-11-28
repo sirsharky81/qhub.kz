@@ -11,6 +11,7 @@ export class Elm327Client {
   private txHeader: number | null = null;
   private rxHeader: number | null = null;
   private fcHeader: number | null = null;
+  private extAddrHex: string | null = null;
   /** 7E0 talks to the engine only. 7DF wakes every ECU and waits for each. */
   private obdTx = 0x7df;
   /** Protocol used by the live OBD profile, restored when leaving CAN/UDS. */
@@ -115,7 +116,19 @@ export class Elm327Client {
     return last;
   }
 
-  async setCanHeader(txId: number, rxId?: number): Promise<void> {
+  async setCanHeader(txId: number, rxId?: number, extAddrHex?: string | null): Promise<void> {
+    const cleanExt = extAddrHex
+      ? extAddrHex.replace(/[^0-9A-Fa-f]/g, "").toUpperCase().padStart(2, "0").slice(-2)
+      : null;
+    if (this.extAddrHex !== cleanExt) {
+      try {
+        await this.sendCommand(cleanExt ? `ATCEA${cleanExt}` : "ATCEA");
+      } catch {
+        /* Simple ELM clones without ATCEA support ignore extended addressing */
+      }
+      this.extAddrHex = cleanExt;
+      this.fcHeader = null;
+    }
     if (this.txHeader !== txId) {
       const tx = txId.toString(16).padStart(3, "0").toUpperCase();
       await this.sendCommand(`ATSH${tx}`);
@@ -125,7 +138,7 @@ export class Elm327Client {
       const txHex = txId.toString(16).padStart(3, "0").toUpperCase();
       try {
         await this.sendCommand(`ATFCSH${txHex}`);
-        await this.sendCommand("ATFCSD30080A");
+        await this.sendCommand(cleanExt ? `ATFCSD${cleanExt}30080A` : "ATFCSD30080A");
         await this.sendCommand("ATFCSM1");
         this.fcHeader = txId;
       } catch {
@@ -270,6 +283,14 @@ export class Elm327Client {
   }
 
   private async runProfile(commands: string[]): Promise<void> {
+    if (this.extAddrHex !== null) {
+      try {
+        await this.sendCommand("ATCEA");
+      } catch {
+        /* ignore */
+      }
+      this.extAddrHex = null;
+    }
     for (const command of commands) {
       await this.sendCommand(command);
     }

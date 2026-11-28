@@ -4,9 +4,10 @@ import { remedyForDtcCode } from "./dtc-remedies";
 import {
   decodeSubaruCvtTempBytes,
   decodeSubaruTemperatureBytes,
-  decodeSubaruTpmsBytes,
+  decodeSubaruTpms4WheelIds,
+  decodeSubaruTpms4WheelPressures,
+  decodeSubaruTpms4WheelStatuses,
   formatSubaruTempText,
-  formatSubaruTpmsText,
 } from "./subaru-decode";
 import {
   SUBARU_METER_A0XX_META_MAP,
@@ -190,10 +191,10 @@ export const MODULE_DID_LABELS: Record<string, Record<string, string>> = {
     "2027": "Нагрузка / привод силовой установки (2027)",
   },
   "752": {
-    "1021": "Давление шины 1 (1021)",
-    "1022": "Давление шины 2 (1022)",
-    "1023": "Давление шины 3 (1023)",
-    "1024": "Давление шины 4 (1024)",
+    "1021": "Питание BIU BATT Control (1021)",
+    "1022": "Резервное питание BIU BATT Backup (1022)",
+    "1023": "Питание зажигания BIU IGN (1023)",
+    "1024": "Питание аксессуаров BIU ACC (1024)",
     "1061": "Выход ближнего света левой фары LH (1061)",
     "1062": "Выход ближнего света правой фары RH (1062)",
     "1065": "Выход передних противотуманных фар (1065)",
@@ -201,6 +202,12 @@ export const MODULE_DID_LABELS: Record<string, Record<string, string>> = {
     "106C": "Выход обогрева заднего стекла и зеркал (106C)",
     "107A": "Статус концевиков дверей (107A)",
     "2028": "Статус дневных ходовых огней DRL (2028)",
+  },
+  "753": {
+    "1021": "Статус и батарея 4 датчиков TPMS FL/FR/RR/RL (1021)",
+    "1022": "Давление 4 шин TPMS FL/FR/RR/RL (1022)",
+    "1028": "Зарегистрированные ID 4 датчиков TPMS FL/FR/RR/RL (1028)",
+    "102A": "Индикатор неисправности TPMS (102A)",
   },
   "7C4": {
     "1221": "Температура воздуха в салоне (1221)",
@@ -385,7 +392,8 @@ export const KNOWN_MODULE_TARGETS: readonly KnownModuleTarget[] = [
   { tx: 0x786, rx: 0x78e, name: "Сонары / Парктроник RAB (786)", brand: "subaru" },
   { tx: 0x7c4, rx: 0x7cc, name: "Климат-контроль (A/C)", brand: "subaru" },
   { tx: 0x746, rx: 0x74e, name: "Электроусилитель руля (EPS)", brand: "subaru" },
-  { tx: 0x752, rx: 0x75a, name: "Боди-модуль BIU / TPMS (Integ. Unit 752)", brand: "subaru" },
+  { tx: 0x752, rx: 0x75a, name: "Боди-модуль BIU (Body Control 752)", brand: "subaru" },
+  { tx: 0x753, rx: 0x75b, name: "Контроль давления в шинах TPMS (753)", brand: "subaru" },
   { tx: 0x7c0, rx: 0x7c8, name: "Приборная панель (Meter 7C0)", brand: "subaru" },
   { tx: 0x740, rx: 0x748, name: "Боди-модуль BIU старый (740)", brand: "subaru" },
   { tx: 0x750, rx: 0x758, name: "Шлюз / бесключевой доступ (Keyless)", brand: "subaru" },
@@ -431,7 +439,8 @@ const RX_MODULE_NAMES: Record<number, { name: string; tx: number }> = {
   0x748: { name: "Боди-модуль BIU старый (740)", tx: 0x740 },
   0x74e: { name: "Электроусилитель руля (EPS)", tx: 0x746 },
   0x758: { name: "Шлюз / бесключевой доступ", tx: 0x750 },
-  0x75a: { name: "Боди-модуль BIU / TPMS (Integ. Unit 752)", tx: 0x752 },
+  0x75a: { name: "Боди-модуль BIU (Body Control 752)", tx: 0x752 },
+  0x75b: { name: "Контроль давления в шинах TPMS (753)", tx: 0x753 },
   0x78c: { name: "Камера EyeSight / Ассистенты (784)", tx: 0x784 },
   0x504: { name: "Mitsubishi ETACS (620 → 504)", tx: 0x620 },
   0x514: { name: "Mitsubishi Приборка Meter (6A0 → 514)", tx: 0x6a0 },
@@ -852,9 +861,29 @@ export function formatUdsPayload(payload: number[], requestSid?: number, txHex?:
       return `${label ? `${label}: ` : ""}${dir}  [${dataHex} · знак=${s16}]`;
     }
     if (cleanTx === "752" && ["1021", "1022", "1023", "1024"].includes(didHex) && dataBytes.length >= 1) {
-      const tpms = decodeSubaruTpmsBytes(dataBytes);
-      if (tpms) {
-        return `${label ? `${label}: ` : ""}${formatSubaruTpmsText(tpms)}  [${dataHex}]`;
+      return `${label ? `${label}: ` : ""}${(dataBytes[0]! * 0.0843).toFixed(2)} В  [${dataHex} · питание BIU]`;
+    }
+    if (cleanTx === "753") {
+      if (didHex === "1022" && dataBytes.length >= 4) {
+        const wheels = decodeSubaruTpms4WheelPressures(dataBytes);
+        if (wheels) {
+          const summary = wheels
+            .map((w) => (w.reading ? `${w.slot}=${w.reading.bar.toFixed(2)} бар` : `${w.slot}=—`))
+            .join(", ");
+          return `${label ? `${label}: ` : ""}${summary}  [${dataHex}]`;
+        }
+      }
+      if (didHex === "1021" && dataBytes.length >= 4) {
+        const st = decodeSubaruTpms4WheelStatuses(dataBytes);
+        if (st) {
+          return `${label ? `${label}: ` : ""}${st.map((w) => `${w.slot}:${w.textRu}`).join(", ")}  [${dataHex}]`;
+        }
+      }
+      if (didHex === "1028" && dataBytes.length >= 12) {
+        const ids = decodeSubaruTpms4WheelIds(dataBytes);
+        if (ids) {
+          return `${label ? `${label}: ` : ""}${ids.map((w) => `${w.slot}:${w.idHex ?? "—"}`).join(", ")}`;
+        }
       }
     }
     if (cleanTx === "7A2" && didHex === "103D") {

@@ -58,8 +58,17 @@ describe("subaru-ssm4-catalog", () => {
       expect(ecu?.canSafeClear).toBe(true);
     }
     const ccu = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-ccu");
-    expect(ccu?.txHex).toBe("7D5");
-    expect(ccu?.rxHex).toBe("7DD");
+    expect(ccu?.txHex).toBe("7D0");
+    expect(ccu?.rxHex).toBe("7D8");
+    const tpm = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-tpm");
+    expect(tpm?.txHex).toBe("753");
+    expect(tpm?.rxHex).toBe("75B");
+    const dmn = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-dmn");
+    expect(dmn?.txHex).toBe("704");
+    expect(dmn?.rxHex).toBe("70C");
+    const cgtw = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-cgtw");
+    expect(cgtw?.txHex).toBe("763");
+    expect(cgtw?.rxHex).toBe("76B");
   });
 
   it("matches Subaru vehicles by VIN prefix and chassis code", () => {
@@ -94,20 +103,45 @@ describe("subaru-ssm4-catalog", () => {
     expect(buildSsm4RequestHex(coolantObd)).toEqual({ serviceSid: 0x01, requestHex: "01 05" });
     expect(decodeSsm4SignalPayload(coolantObd, [0x05, 0x5a])).toEqual({ text: "50", numeric: 50 });
 
-    const cvtSig = SSM4_SIGNALS.find((s) => s.id === "tcm-atf-temp-uds")!;
-    expect(cvtSig.addressOrDid).toBe("1017");
-    expect(decodeSsm4SignalPayload(cvtSig, [0x10, 0x17, 0x55])?.numeric).toBe(35);
-    const cvtAlt = SSM4_SIGNALS.find((s) => s.id === "tcm-cvt-temp-10d2")!;
-    expect(cvtAlt.addressOrDid).toBe("10D2");
-    expect(decodeSsm4SignalPayload(cvtAlt, [0x10, 0xd2, 0x5f])?.numeric).toBe(45);
+    const cvtSig = SSM4_SIGNALS.find((s) => s.id === "tcm-cvt-temp-10d2")!;
+    expect(cvtSig.addressOrDid).toBe("10D2");
+    expect(decodeSsm4SignalPayload(cvtSig, [0x10, 0xd2, 0x55])?.numeric).toBe(35);
+    expect(decodeSsm4SignalPayload(cvtSig, [0x10, 0xd2, 0x5f])?.numeric).toBe(45);
+
+    const turbineSig = SSM4_SIGNALS.find((s) => s.id === "tcm-turbine-rpm")!;
+    expect(decodeSsm4SignalPayload(turbineSig, [0x10, 0xcb, 25])?.numeric).toBe(800);
 
     const fuelSys = SSM4_SIGNALS.find((s) => s.id === "eng-fuel-sys-obd")!;
     expect(decodeSsm4SignalPayload(fuelSys, [0x03, 0x02])?.text).toContain("замкнутый");
     expect(decodeSsm4SignalPayload(fuelSys, [0x03, 0x01])?.text).toContain("разомкнутый");
 
-    const tpmsSig = SSM4_SIGNALS.find((s) => s.id === "biu-tpms-1")!;
-    expect(decodeSsm4SignalPayload(tpmsSig, [0x10, 0x21, 0xe6])?.numeric).toBe(230);
-    expect(decodeSsm4SignalPayload(tpmsSig, [0x10, 0x21, 0x08, 0xfc])?.numeric).toBe(230);
+    // Official SSM4 12073_DTM.xml TPMS (753 -> 75B): 4-byte DID $1022 in FL, FR, RR, RL order (raw * 1.379 kPa)
+    const tpmFl = SSM4_SIGNALS.find((s) => s.id === "tpm-fl-pressure")!;
+    const tpmFr = SSM4_SIGNALS.find((s) => s.id === "tpm-fr-pressure")!;
+    const tpmRr = SSM4_SIGNALS.find((s) => s.id === "tpm-rr-pressure")!;
+    const tpmRl = SSM4_SIGNALS.find((s) => s.id === "tpm-rl-pressure")!;
+    const payload1022 = [0x10, 0x22, 160, 165, 170, 175]; // FL=220.64, FR=227.54, RR=234.43, RL=241.33 kPa
+    expect(decodeSsm4SignalPayload(tpmFl, payload1022)?.numeric).toBeCloseTo(220.64, 1);
+    expect(decodeSsm4SignalPayload(tpmFr, payload1022)?.numeric).toBeCloseTo(227.54, 1);
+    expect(decodeSsm4SignalPayload(tpmRr, payload1022)?.numeric).toBeCloseTo(234.43, 1);
+    expect(decodeSsm4SignalPayload(tpmRl, payload1022)?.numeric).toBeCloseTo(241.33, 1);
+
+    // Official SSM4 12073_DTM.xml ($1028 16B) & 12071_DTM.xml ($1028 12B) Registered Sensor IDs
+    const tpmIdFl = SSM4_SIGNALS.find((s) => s.id === "tpm-fl-id")!;
+    const tpmIdRl = SSM4_SIGNALS.find((s) => s.id === "tpm-rl-id")!;
+    const payload1028_16 = [
+      0x10, 0x28,
+      0x0a, 0x11, 0x22, 0x33,
+      0x0b, 0x11, 0x22, 0x33,
+      0x0c, 0x11, 0x22, 0x33,
+      0x0d, 0x44, 0x55, 0x66,
+    ];
+    expect(decodeSsm4SignalPayload(tpmIdFl, payload1028_16)?.text).toBe("0A112233");
+    expect(decodeSsm4SignalPayload(tpmIdRl, payload1028_16)?.text).toBe("0D445566");
+
+    // Official SSM4 12201_DTM.xml BIU (752 -> 75A) $1021: BATT Control Supply Voltage (raw * 0.0843 V)
+    const biuBatt = SSM4_SIGNALS.find((s) => s.id === "biu-batt-ctrl-volts")!;
+    expect(decodeSsm4SignalPayload(biuBatt, [0x10, 0x21, 166])?.numeric).toBeCloseTo(13.99, 2);
   });
 
   it("defines read-only calibration inspection utilities across all SSM4 systems and SRP catalog", () => {

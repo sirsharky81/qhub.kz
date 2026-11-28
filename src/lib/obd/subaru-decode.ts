@@ -130,6 +130,183 @@ function decodeOneBytePressure(raw: number): { kpa: number; formula: SubaruTpmsR
   return { kpa: raw * KPA_PER_PSI_TICK, formula: "psi-0.2" };
 }
 
+export interface SubaruTpms753WheelDecoded {
+  slotIndex: 0 | 1 | 2 | 3;
+  wheelCode: "FL" | "FR" | "RR" | "RL";
+  labelRu: string;
+  sensorIdHex: string | null;
+  pressureKpa: number | null;
+  pressureBar: number | null;
+  pressurePsi: number | null;
+  statusCode: number | null;
+  statusTextRu: string;
+  lowBattery: boolean;
+}
+
+const SUBARU_TPMS_SLOTS: ReadonlyArray<{
+  slotIndex: 0 | 1 | 2 | 3;
+  wheelCode: "FL" | "FR" | "RR" | "RL";
+  labelRu: string;
+}> = [
+  { slotIndex: 0, wheelCode: "FL", labelRu: "Переднее левое (FL)" },
+  { slotIndex: 1, wheelCode: "FR", labelRu: "Переднее правое (FR)" },
+  { slotIndex: 2, wheelCode: "RR", labelRu: "Заднее правое (RR)" },
+  { slotIndex: 3, wheelCode: "RL", labelRu: "Заднее левое (RL)" },
+];
+
+export function decodeSubaruTpms753StatusByte(code: number): {
+  textRu: string;
+  lowBattery: boolean;
+} {
+  const lowBattery = (code & 0x80) !== 0;
+  switch (code) {
+    case 0x00:
+      return { textRu: "Ожидание сигнала", lowBattery: false };
+    case 0x02:
+      return { textRu: "OK (стоянка)", lowBattery: false };
+    case 0x03:
+      return { textRu: "OK (движение)", lowBattery: false };
+    case 0x22:
+      return { textRu: "Быстрое падение давления (стоянка)", lowBattery: false };
+    case 0x23:
+      return { textRu: "Быстрое падение давления (движение)", lowBattery: false };
+    case 0x82:
+      return { textRu: "Разряд батареи датчика (стоянка)", lowBattery: true };
+    case 0x83:
+      return { textRu: "Разряд батареи датчика (движение)", lowBattery: true };
+    case 0xff:
+      return { textRu: "Нет данных", lowBattery: false };
+    default:
+      return {
+        textRu: lowBattery
+          ? `Разряд батареи (0x${code.toString(16).padStart(2, "0").toUpperCase()})`
+          : `Код 0x${code.toString(16).padStart(2, "0").toUpperCase()}`,
+        lowBattery,
+      };
+  }
+}
+
+/**
+ * Decodes all 4 wheels of official Subaru TPMS (`753 -> 75B`, SSM4 `12073_DTM.xml` / `12071_DTM.xml`):
+ * - `data1022` (4 data bytes after `62 10 22`): wheel pressures in order `FL (0), FR (1), RR (2), RL (3)` (`raw * 1.379 kPa`)
+ * - `data1021` (4 data bytes after `62 10 21`): wheel status / transmitter battery flags in order `FL, FR, RR, RL`
+ * - `data1028` (16 bytes = 4×32-bit in `12073`, or 12 bytes = 4×24-bit in `12071`): Registered Sensor IDs `FL, FR, RR, RL`
+ */
+export function decodeSubaruTpmsModule753(options: {
+  data1022?: number[] | null;
+  data1021?: number[] | null;
+  data1028?: number[] | null;
+}): SubaruTpms753WheelDecoded[] {
+  const { data1022, data1021, data1028 } = options;
+  return SUBARU_TPMS_SLOTS.map(({ slotIndex, wheelCode, labelRu }) => {
+    let pressureKpa: number | null = null;
+    let pressureBar: number | null = null;
+    let pressurePsi: number | null = null;
+    if (data1022 && data1022.length > slotIndex) {
+      const rawP = data1022[slotIndex]!;
+      if (rawP !== 0xff) {
+        const kpa = Number((rawP * KPA_PER_PSI_TICK).toFixed(1));
+        pressureKpa = kpa;
+        pressureBar = Number((kpa / 100).toFixed(2));
+        pressurePsi = Number((kpa * PSI_PER_KPA).toFixed(1));
+      }
+    }
+
+    let statusCode: number | null = null;
+    let statusTextRu = pressureBar != null ? "OK" : "Ожидание сигнала";
+    let lowBattery = false;
+    if (data1021 && data1021.length > slotIndex) {
+      statusCode = data1021[slotIndex]!;
+      const st = decodeSubaruTpms753StatusByte(statusCode);
+      statusTextRu = st.textRu;
+      lowBattery = st.lowBattery;
+    }
+
+    let sensorIdHex: string | null = null;
+    if (data1028 && data1028.length >= 16) {
+      const off = slotIndex * 4;
+      const slice = data1028.slice(off, off + 4);
+      if (!slice.every((b) => b === 0x00 || b === 0xff)) {
+        sensorIdHex = slice.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("");
+      }
+    } else if (data1028 && data1028.length >= 12) {
+      const off = slotIndex * 3;
+      const slice = data1028.slice(off, off + 3);
+      if (!slice.every((b) => b === 0x00 || b === 0xff)) {
+        sensorIdHex = slice.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("");
+      }
+    }
+
+    return {
+      slotIndex,
+      wheelCode,
+      labelRu,
+      sensorIdHex,
+      pressureKpa,
+      pressureBar,
+      pressurePsi,
+      statusCode,
+      statusTextRu,
+      lowBattery,
+    };
+  });
+}
+
+export interface SubaruTpmsWheelSlot {
+  slot: "FL" | "FR" | "RR" | "RL";
+  labelRu: string;
+  reading: SubaruTpmsReading | null;
+}
+
+/**
+ * Official SSM4 `12073_DTM.xml` / `12071_DTM.xml` TPMS (`753 -> 75B`) DID `$1022`:
+ * 4 bytes packed in exact order `FL (byte 0), FR (byte 1), RR (byte 2), RL (byte 3)`
+ * with scaling `raw * 1.379 kPa` (`0.2 PSI/count`).
+ */
+export function decodeSubaruTpms4WheelPressures(dataBytes: number[]): SubaruTpmsWheelSlot[] | null {
+  if (dataBytes.length < 4) return null;
+  return SUBARU_TPMS_SLOTS.map(({ wheelCode: slot, labelRu }, idx) => {
+    const raw = dataBytes[idx]!;
+    if (raw === 0xff) {
+      return { slot, labelRu, reading: null };
+    }
+    const kpa = raw * KPA_PER_PSI_TICK;
+    return {
+      slot,
+      labelRu,
+      reading: packPressure(kpa, "psi-0.2", null),
+    };
+  });
+}
+
+export function decodeSubaruTpms4WheelStatuses(
+  dataBytes: number[],
+): Array<{ slot: "FL" | "FR" | "RR" | "RL"; raw: number; textRu: string }> | null {
+  if (dataBytes.length < 4) return null;
+  return SUBARU_TPMS_SLOTS.map(({ wheelCode: slot }, idx) => {
+    const raw = dataBytes[idx]!;
+    const st = decodeSubaruTpms753StatusByte(raw);
+    return { slot, raw, textRu: st.textRu };
+  });
+}
+
+export function decodeSubaruTpms4WheelIds(
+  dataBytes: number[],
+): Array<{ slot: "FL" | "FR" | "RR" | "RL"; idHex: string | null }> | null {
+  const width = dataBytes.length >= 16 ? 4 : dataBytes.length >= 12 ? 3 : 0;
+  if (width === 0) return null;
+  return SUBARU_TPMS_SLOTS.map(({ wheelCode: slot }, idx) => {
+    const slice = dataBytes.slice(idx * width, (idx + 1) * width);
+    const allZero = slice.every((b) => b === 0x00);
+    const allFf = slice.every((b) => b === 0xff);
+    if (allZero || allFf) return { slot, idHex: null };
+    return {
+      slot,
+      idHex: slice.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(""),
+    };
+  });
+}
+
 export function formatSubaruTempText(reading: SubaruTempReading): string {
   const rounded = Number.isInteger(reading.celsius) ? String(reading.celsius) : reading.celsius.toFixed(1);
   return `${rounded} °C`;
@@ -237,27 +414,75 @@ export function formatSubaruUserValue(
       const deg = (s16 / 10).toFixed(1);
       return s16 === 0 ? "ровно 0.0°" : s16 < 0 ? `${deg}° (вправо)` : `+${deg}° (влево)`;
     }
-    if (cleanTx === "752" && ["1021", "1022", "1023", "1024"].includes(didHex)) {
-      const tpms = decodeSubaruTpmsBytes(dataBytes);
-      if (tpms) return formatSubaruTpmsText(tpms);
+    // Official SSM4 12201_DTM.xml BIU (752 -> 75A) DIDs 1021..1024: power supply voltages (raw * 0.0843 V)
+    if (cleanTx === "752" && ["1021", "1022", "1023", "1024"].includes(didHex) && dataBytes.length >= 1) {
+      return `${(dataBytes[0]! * 0.0843).toFixed(2)} В`;
+    }
+    // Official SSM4 12073_DTM.xml TPMS (753 -> 75B): 4-wheel pressures (1022), statuses (1021), IDs (1028)
+    if (cleanTx === "753") {
+      if (didHex === "1022" && dataBytes.length >= 4) {
+        const wheels = decodeSubaruTpms4WheelPressures(dataBytes);
+        if (wheels) {
+          return wheels
+            .map((w) =>
+              w.reading
+                ? `${w.slot}: ${w.reading.bar.toFixed(2)} бар (${Math.round(w.reading.kpa)} кПа)`
+                : `${w.slot}: —`,
+            )
+            .join(" · ");
+        }
+      }
+      if (didHex === "1021" && dataBytes.length >= 4) {
+        const st = decodeSubaruTpms4WheelStatuses(dataBytes);
+        if (st) {
+          return st.map((w) => `${w.slot}: ${w.textRu}`).join(" · ");
+        }
+      }
+      if (didHex === "1028" && dataBytes.length >= 12) {
+        const ids = decodeSubaruTpms4WheelIds(dataBytes);
+        if (ids) {
+          return ids.map((w) => `${w.slot}: ${w.idHex ?? "не прописан"}`).join(" · ");
+        }
+      }
     }
     if ((cleanTx === "7E1" || cleanTx === "7A3") && (didHex === "1017" || didHex === "10D2")) {
       const cvt = decodeSubaruCvtTempBytes(dataBytes);
       if (cvt) return formatSubaruTempText(cvt);
     }
     if ((cleanTx === "7E1" || cleanTx === "7A3") && dataBytes.length >= 1) {
-      if (["10C8", "10C9", "126D", "1142", "1143"].includes(didHex)) {
+      if (didHex === "10C8" || didHex === "10C9") {
+        return `${(dataBytes[0]! * 0.5).toFixed(1)}%`;
+      }
+      if (didHex === "126D") {
+        return `${((dataBytes[0]! * 200) / 510).toFixed(1)}%`;
+      }
+      if (didHex === "1142" || didHex === "1143") {
         return `${((dataBytes[0]! * 100) / 255).toFixed(1)}%`;
+      }
+      if (didHex === "12E2" && dataBytes.length === 1) {
+        return `${(dataBytes[0]! * 0.08).toFixed(2)} В`;
       }
       if (didHex === "1472") {
         return `${dataBytes[0]!}%`;
       }
       if (didHex === "1471") {
-        const temp = decodeSubaruTemperatureBytes(dataBytes);
-        if (temp) return formatSubaruTempText(temp);
+        return `${(dataBytes[0]! * 0.5 - 40).toFixed(1)} °C`;
       }
-      if (dataBytes.length >= 2 && ["10CB", "1146", "1138", "12E4"].includes(didHex)) {
+      if (didHex === "10CB") {
+        const rpm = dataBytes.length === 1 ? dataBytes[0]! * 32 : (dataBytes[0]! << 8) | dataBytes[1]!;
+        return `${rpm} об/мин`;
+      }
+      if (dataBytes.length >= 2 && ["1146", "1138", "12E4"].includes(didHex)) {
         return `${(dataBytes[0]! << 8) | dataBytes[1]!} об/мин`;
+      }
+      if (dataBytes.length >= 2 && ["1139", "113A", "1141"].includes(didHex)) {
+        return `${(((dataBytes[0]! << 8) | dataBytes[1]!) / 512).toFixed(3)} МПа`;
+      }
+      if (dataBytes.length >= 2 && ["12B0", "12B1"].includes(didHex)) {
+        return `${(((dataBytes[0]! << 8) | dataBytes[1]!) * 0.001).toFixed(3)} МПа`;
+      }
+      if (dataBytes.length >= 2 && ["113D", "113E"].includes(didHex)) {
+        return `${(((dataBytes[0]! << 8) | dataBytes[1]!) / 4096).toFixed(3)}`;
       }
       if (dataBytes.length >= 2 && ["1144", "1145", "113B", "113C", "12B2", "12B3", "12B4", "12B5"].includes(didHex)) {
         return `${(dataBytes[0]! << 8) | dataBytes[1]!} мА`;

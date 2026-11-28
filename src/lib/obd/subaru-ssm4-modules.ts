@@ -60,6 +60,7 @@ export interface SubaruWorkSupportItem {
   nameRu: string;
   txHex: string;
   rxHex: string;
+  nTaHex?: string;
   category: "read" | "calibration" | "reset" | "learning" | "inspection";
   srpRef?: string;
   explanationRu: string;
@@ -233,11 +234,23 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x727,
+    rx: 0x72f,
+    abbr: "SBW",
+    nameEn: "Shift by Wire",
+    title: "Shift by Wire · Электронный селектор КПП",
+    group: "Powertrain",
+    primarySystemId: "sys-sbw",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x7b0,
     rx: 0x7b8,
     abbr: "BC",
-    nameEn: "Brake Control (ABS / VDC / EPB / EBB)",
-    title: "Brake Control · ABS / VDC / EPB / EBB",
+    nameEn: "Brake Control (ABS / VDC / EPB)",
+    title: "Brake Control · ABS / VDC / EPB",
     group: "Chassis",
     primarySystemId: "sys-bc",
     safetyCritical: false,
@@ -245,11 +258,23 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x717,
+    rx: 0x71f,
+    abbr: "EBB",
+    nameEn: "Electric Brake Booster",
+    title: "Electric Brake Booster · Электроусилитель тормозов",
+    group: "Chassis",
+    primarySystemId: "sys-ebb",
+    safetyCritical: true,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x746,
     rx: 0x74e,
     abbr: "PS",
-    nameEn: "Power Steering / SAS",
-    title: "Power Steering / SAS · Электроусилитель руля",
+    nameEn: "Power Steering",
+    title: "Power Steering · Электроусилитель руля",
     group: "Chassis",
     primarySystemId: "sys-ps",
     safetyCritical: true,
@@ -257,10 +282,34 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x7b3,
+    rx: 0x7bb,
+    abbr: "SAS",
+    nameEn: "Steering Angle Sensor",
+    title: "Steering Angle Sensor · Датчик угла руля",
+    group: "Chassis",
+    primarySystemId: "sys-sas",
+    safetyCritical: true,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x753,
+    rx: 0x75b,
+    abbr: "TPM",
+    nameEn: "Tire Pressure Monitor",
+    title: "Tire Pressure Monitor · Контроль давления в шинах",
+    group: "Chassis",
+    primarySystemId: "sys-tpm",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x787,
     rx: 0x78f,
     abbr: "ES",
-    nameEn: "EyeSight / Cameras / Radars",
+    nameEn: "EyeSight",
     title: "EyeSight · Стереокамера и ассистенты ADAS",
     group: "Chassis",
     primarySystemId: "sys-es",
@@ -272,7 +321,7 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     tx: 0x784,
     rx: 0x78c,
     abbr: "ES2",
-    nameEn: "EyeSight / Cameras (legacy)",
+    nameEn: "EyeSight (legacy)",
     title: "EyeSight · Стереокамера (альтернативный адрес)",
     group: "Chassis",
     primarySystemId: "sys-es",
@@ -281,13 +330,73 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x743,
+    rx: 0x74b,
+    abbr: "RVDR",
+    nameEn: "Rear Vehicle Detection (RH)",
+    title: "Rear Radar RH · Правый радар слепых зон BSD / RCTA",
+    group: "Chassis",
+    primarySystemId: "sys-rvdr",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x742,
+    rx: 0x74a,
+    abbr: "RVDL",
+    nameEn: "Rear Vehicle Detection (LH)",
+    title: "Rear Radar LH · Левый радар слепых зон BSD / RCTA",
+    group: "Chassis",
+    primarySystemId: "sys-rvdl",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x790,
+    rx: 0x798,
+    abbr: "FCRR",
+    nameEn: "Front Corner Radar (RH)",
+    title: "Front Corner Radar RH · Правый передний угловой радар",
+    group: "Chassis",
+    primarySystemId: "sys-fcrr",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x791,
+    rx: 0x799,
+    abbr: "FCRL",
+    nameEn: "Front Corner Radar (LH)",
+    title: "Front Corner Radar LH · Левый передний угловой радар",
+    group: "Chassis",
+    primarySystemId: "sys-fcrl",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x752,
     rx: 0x75a,
     abbr: "BIU",
-    nameEn: "Body Control / TPMS / Seat / PRG",
-    title: "Body Control · Кузов, TPMS, двери, сиденья (BIU)",
+    nameEn: "Body Control",
+    title: "Body Control · Центральный блок кузова (BIU)",
     group: "Body",
     primarySystemId: "sys-biu",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x744,
+    rx: 0x74c,
+    abbr: "FRM",
+    nameEn: "Front Relay Control Module",
+    title: "Front Relay Control · Передний блок реле (FRM)",
+    group: "Body",
+    primarySystemId: "sys-frm",
     safetyCritical: false,
     canSafeClear: true,
     mitsubishiKwp: false,
@@ -317,11 +426,23 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x7d0,
+    rx: 0x7d8,
+    abbr: "CCU",
+    nameEn: "Cockpit Control (CP1 / AVN)",
+    title: "Cockpit Control · Кокпит и мультимедиа CP1",
+    group: "Body",
+    primarySystemId: "sys-ccu",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x7d5,
     rx: 0x7dd,
-    abbr: "CCU",
-    nameEn: "Display / Head Unit (CCU / AVN)",
-    title: "Display / Head Unit · Головное устройство / мультимедиа",
+    abbr: "MFD",
+    nameEn: "Multi-Function Display / Head Unit",
+    title: "Multi-Function Display · Информационный дисплей и ГУ",
     group: "Body",
     primarySystemId: "sys-ccu",
     safetyCritical: false,
@@ -377,11 +498,47 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
-    tx: 0x750,
-    rx: 0x758,
+    tx: 0x701,
+    rx: 0x709,
+    abbr: "FSC",
+    nameEn: "Front & Side Camera / Multi View",
+    title: "Front & Side Camera · Камеры переднего и бокового обзора",
+    group: "Body",
+    primarySystemId: "sys-fsc",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x733,
+    rx: 0x73b,
+    abbr: "EAM",
+    nameEn: "EyeSight Assist Monitor",
+    title: "EyeSight Assist Monitor · Проекционный индикатор",
+    group: "Body",
+    primarySystemId: "sys-eam",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x704,
+    rx: 0x70c,
+    abbr: "DMN",
+    nameEn: "Driver Monitor (DriverFocus)",
+    title: "Driver Monitor · Камера мониторинга водителя DriverFocus",
+    group: "Body",
+    primarySystemId: "sys-dmn",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x763,
+    rx: 0x76b,
     abbr: "CGTW",
-    nameEn: "Central Gateway / Keyless",
-    title: "Central Gateway / Keyless · Шлюз и доступ",
+    nameEn: "Central Gateway",
+    title: "Central Gateway · Центральный межсетевой шлюз",
     group: "Body",
     primarySystemId: "sys-cgtw",
     safetyCritical: false,
@@ -389,11 +546,35 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x750,
+    rx: 0x758,
+    abbr: "GW2",
+    nameEn: "Sub-Bus Gateway",
+    title: "Sub-Bus Gateway · Подшинный шлюз кузова",
+    group: "Body",
+    primarySystemId: "sys-cgtw",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x7c1,
+    rx: 0x7c9,
+    abbr: "SMTP",
+    nameEn: "Keyless Power Supply",
+    title: "Smart Key Power · Питание кнопки старт-стоп",
+    group: "Body",
+    primarySystemId: "sys-smtp",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x7b4,
     rx: 0x7bc,
-    abbr: "KEY",
-    nameEn: "Keyless Access SGP (H-Type)",
-    title: "Smart Key SGP · Бесключевой старт",
+    abbr: "SMTC",
+    nameEn: "Keyless Access Collation (H-Type)",
+    title: "Smart Key Collation · Сличение смарт-ключа",
     group: "Body",
     primarySystemId: "sys-smtc",
     safetyCritical: false,
@@ -405,7 +586,7 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     rx: 0x759,
     abbr: "KEY-D",
     nameEn: "Keyless Access (D-Type)",
-    title: "Keyless Access · Бесключевой доступ",
+    title: "Keyless Access · Бесключевой доступ (альтернативный)",
     group: "Body",
     primarySystemId: "sys-smtc",
     safetyCritical: false,
@@ -413,13 +594,13 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
-    tx: 0x74c,
-    rx: 0x754,
-    abbr: "LT",
-    nameEn: "Headlight / SRH / ADB",
-    title: "Headlight · Поворотные фары SRH / ADB",
+    tx: 0x735,
+    rx: 0x73d,
+    abbr: "KLE",
+    nameEn: "Keyless Entry",
+    title: "Keyless Entry · Дистанционный радиоключ",
     group: "Body",
-    primarySystemId: "sys-lt",
+    primarySystemId: "sys-kle",
     safetyCritical: false,
     canSafeClear: true,
     mitsubishiKwp: false,
@@ -427,9 +608,21 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
   {
     tx: 0x747,
     rx: 0x74f,
-    abbr: "HL",
-    nameEn: "Headlights",
-    title: "Headlights · Блок управления фарами",
+    abbr: "LT",
+    nameEn: "Headlight / Foglight (SRH / ADB)",
+    title: "Headlight · Адаптивные фары SRH / ADB",
+    group: "Body",
+    primarySystemId: "sys-lt",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x74c,
+    rx: 0x754,
+    abbr: "LT2",
+    nameEn: "Headlights (alt)",
+    title: "Headlights · Блок управления фарами (альтернативный)",
     group: "Body",
     primarySystemId: "sys-lt",
     safetyCritical: false,
@@ -449,13 +642,73 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
-    tx: 0x753,
-    rx: 0x75b,
-    abbr: "TPM",
-    nameEn: "Tire Pressure Monitor",
-    title: "TPMS · Контроль давления в шинах",
-    group: "Chassis",
-    primarySystemId: "sys-tpm",
+    tx: 0x754,
+    rx: 0x75c,
+    abbr: "SEAT",
+    nameEn: "Power Seat Memory",
+    title: "Power Seat Memory · Память водительского сиденья",
+    group: "Body",
+    primarySystemId: "sys-seat",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x721,
+    rx: 0x729,
+    abbr: "MIRD",
+    nameEn: "Door Mirror (Driver)",
+    title: "Door Mirror Driver · Зеркало водителя",
+    group: "Body",
+    primarySystemId: "sys-mird",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x722,
+    rx: 0x72a,
+    abbr: "MIRP",
+    nameEn: "Door Mirror (Passenger)",
+    title: "Door Mirror Passenger · Зеркало пассажира",
+    group: "Body",
+    primarySystemId: "sys-mirp",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x723,
+    rx: 0x72b,
+    abbr: "VS",
+    nameEn: "Ventilation Seat",
+    title: "Ventilation Seat · Вентиляция и подогрев сидений",
+    group: "Body",
+    primarySystemId: "sys-vs",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x776,
+    rx: 0x77e,
+    abbr: "TLM",
+    nameEn: "Telematics (Starlink / DCM)",
+    title: "Telematics · Блок телематики DCM / eCall",
+    group: "Body",
+    primarySystemId: "sys-tlm",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x765,
+    rx: 0x76d,
+    abbr: "TLM2",
+    nameEn: "Telematics (alt)",
+    title: "Telematics · Блок телематики (альтернативный)",
+    group: "Body",
+    primarySystemId: "sys-tlm",
     safetyCritical: false,
     canSafeClear: true,
     mitsubishiKwp: false,
@@ -468,30 +721,6 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     title: "Light / Rain Sensor · Датчик света и дождя",
     group: "Body",
     primarySystemId: "sys-biu",
-    safetyCritical: false,
-    canSafeClear: true,
-    mitsubishiKwp: false,
-  },
-  {
-    tx: 0x763,
-    rx: 0x76b,
-    abbr: "DMN",
-    nameEn: "Driver Monitor (DriverFocus)",
-    title: "Driver Monitor · Камера DriverFocus",
-    group: "Body",
-    primarySystemId: "sys-dmn",
-    safetyCritical: false,
-    canSafeClear: true,
-    mitsubishiKwp: false,
-  },
-  {
-    tx: 0x765,
-    rx: 0x76d,
-    abbr: "TLM",
-    nameEn: "Telematics (Starlink / DCM)",
-    title: "Telematics · Блок телематики DCM / eCall",
-    group: "Body",
-    primarySystemId: "sys-tlm",
     safetyCritical: false,
     canSafeClear: true,
     mitsubishiKwp: false,
@@ -909,37 +1138,37 @@ const ACTIVE_TESTS_BY_TX: Record<string, readonly SubaruActiveTestItem[]> = {
       ],
     },
   ],
-  "74C": [
+  "747": [
     {
       id: "lt-act-srh-right",
       nameEn: "Right Steering Responsive Headlight",
       nameRu: "Поворот правой фары SRH (Right Steering Responsive Headlight)",
-      txHex: "74C",
-      rxHex: "754",
+      txHex: "747",
+      rxHex: "74F",
       explanationRu:
         "Проверка привода поворота и корректора правой адаптивной фары SRH / ADB.",
       conditionsRu: ["Зажигание IG ON", "Двигатель запущен, если линза не реагирует (см. SSM4)", "Автомобиль неподвижен"],
       risk: "actuator",
       onPayloads: ["31010201"],
       monitorDids: [
-        { didHex: "10A1", labelRu: "Статус датчика/привода фар (канал 1)" },
-        { didHex: "10A2", labelRu: "Статус датчика/привода фар (канал 2)" },
+        { didHex: "1036", labelRu: "Угол поворота правой фары (°)" },
+        { didHex: "1021", labelRu: "Передний датчик высоты кузова (В)" },
       ],
     },
     {
       id: "lt-act-srh-left",
       nameEn: "Left Steering Responsive Headlight",
       nameRu: "Поворот левой фары SRH (Left Steering Responsive Headlight)",
-      txHex: "74C",
-      rxHex: "754",
+      txHex: "747",
+      rxHex: "74F",
       explanationRu:
         "Проверка привода поворота и корректора левой адаптивной фары SRH / ADB.",
       conditionsRu: ["Зажигание IG ON", "Двигатель запущен при необходимости", "Автомобиль неподвижен"],
       risk: "actuator",
       onPayloads: ["31010202"],
       monitorDids: [
-        { didHex: "10A1", labelRu: "Статус датчика/привода фар (канал 1)" },
-        { didHex: "10A2", labelRu: "Статус датчика/привода фар (канал 2)" },
+        { didHex: "1035", labelRu: "Угол поворота левой фары (°)" },
+        { didHex: "1022", labelRu: "Задний датчик высоты кузова (В)" },
       ],
     },
   ],
@@ -1270,8 +1499,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "ebb-bleeding-direct",
       nameEn: "EBB Air Bleeding & Hydraulic Check",
       nameRu: "Прокачка контура электробустера тормозов EBB",
-      txHex: "7B0",
-      rxHex: "7B8",
+      txHex: "717",
+      rxHex: "71F",
       category: "calibration",
       srpRef: "EBB-001..009.srp",
       explanationRu: "Выполняет опрос давлений EBB и сервисные процедуры прокачки гидравлического контура.",
@@ -1290,9 +1519,9 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       category: "read",
       srpRef: "EPS-001.srp",
       explanationRu:
-        "Считывает текущий угол руля (0.1°), ток электромотора и напряжение ЭУР. Калибровка нуля выполняется в блоке Brake Control.",
+        "Считывает текущий угол руля (0.1°), момент торсиона, ток электромотора и напряжение ЭУР. Калибровка нуля выполняется в блоке Brake Control.",
       conditionsRu: ["Зажигание IG ON", "Для калибровки нуля перейдите в Brake Control (BC)"],
-      payloads: ["221041", "221006", "221007", "22101B"],
+      payloads: ["221041", "22103E", "22103A", "22102C"],
       stopOnWriteSuccess: false,
       liveDids: [{ didHex: "1041", labelRu: "Угол руля (°)" }],
     },
@@ -1302,12 +1531,12 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "sas-angle-read",
       nameEn: "Steering Angle Live Inspection",
       nameRu: "Инспекция угла поворота руля SAS",
-      txHex: "746",
-      rxHex: "74E",
+      txHex: "7B3",
+      rxHex: "7BB",
       category: "read",
-      explanationRu: "Проверяет выходной сигнал датчика SAS перед выставлением нуля в блоке VDC.",
+      explanationRu: "Проверяет идентификацию датчика SAS и выходной сигнал перед выставлением нуля в блоке VDC.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221041", "22F18E"],
+      payloads: ["22F18E", "22F197"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1414,14 +1643,14 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "fsc-camera-check",
       nameEn: "Front & Side Camera Adjustment Status",
       nameRu: "Инспекция и калибровка передней / боковой камер (Multi View)",
-      txHex: "787",
-      rxHex: "78F",
+      txHex: "701",
+      rxHex: "709",
       category: "calibration",
       srpRef: "FSC-001..012.srp",
       explanationRu:
         "Читает статус калибровки передней и боковых камер кругового обзора Multi View Monitor.",
       conditionsRu: ["Зажигание IG ON", "Двери и зеркала в штатном положении"],
-      payloads: ["221060", "221061", "221068", "221069", "22106D", "22F18E"],
+      payloads: ["221023", "221028", "22102C", "22F18E"],
       stopOnWriteSuccess: false,
       requireCgwFilterRemove: true,
     },
@@ -1431,8 +1660,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "fcrr-radar-cal",
       nameEn: "Front Corner Radar (RH) Alignment",
       nameRu: "Проверка и калибровка правого углового радара FCRR",
-      txHex: "787",
-      rxHex: "78F",
+      txHex: "790",
+      rxHex: "798",
       category: "calibration",
       srpRef: "FCR-001..004.srp",
       explanationRu: "Проверяет углы юстировки правого переднего углового радара.",
@@ -1445,8 +1674,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "fcrl-radar-cal",
       nameEn: "Front Corner Radar (LH) Alignment",
       nameRu: "Проверка и калибровка левого углового радара FCRL",
-      txHex: "787",
-      rxHex: "78F",
+      txHex: "791",
+      rxHex: "799",
       category: "calibration",
       srpRef: "FCR-001..004.srp",
       explanationRu: "Проверяет углы юстировки левого переднего углового радара.",
@@ -1459,8 +1688,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "rvdr-check",
       nameEn: "SRVD Rear Radar (RH) Inspection",
       nameRu: "Диагностика правого радара слепых зон BSD/RCTA (RVDR)",
-      txHex: "787",
-      rxHex: "78F",
+      txHex: "743",
+      rxHex: "74B",
       category: "inspection",
       srpRef: "FCR-001..004.srp",
       explanationRu: "Считывает углы отклонения и статус калибровки заднего правого радара SRVD.",
@@ -1473,8 +1702,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "rvdl-check",
       nameEn: "SRVD Rear Radar (LH) Inspection",
       nameRu: "Диагностика левого радара слепых зон BSD/RCTA (RVDL)",
-      txHex: "787",
-      rxHex: "78F",
+      txHex: "742",
+      rxHex: "74A",
       category: "inspection",
       srpRef: "FCR-001..004.srp",
       explanationRu: "Считывает углы отклонения и статус калибровки заднего левого радара SRVD.",
@@ -1489,8 +1718,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "ccu-avn-diag",
       nameEn: "Cockpit / Headunit (AVN CP1) Self-Diagnosis",
       nameRu: "Диагностика мультимедиа и навигации Harman CP1 / AVN",
-      txHex: "7D5",
-      rxHex: "7DD",
+      txHex: "7D0",
+      rxHex: "7D8",
       category: "inspection",
       srpRef: "AVN-001..003.srp",
       explanationRu:
@@ -1510,7 +1739,7 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       srpRef: "BIU Work Support",
       explanationRu: "Проверяет питание BIU, счётчик зажигания IG и идентификацию блока кузова.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22101B", "22101E", "22107A", "22F18E"],
+      payloads: ["221021", "22101E", "22107A", "22F18E"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1524,7 +1753,7 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       category: "inspection",
       srpRef: "TPM-001 / TPM-003.srp",
       explanationRu:
-        "Считывает давление по четырём шинам и запускает сервисную процедуру проверки приёмника TPMS.",
+        "Считывает давление по четырём шинам (FL, FR, RR, RL), статусы батареек и ID датчиков TPMS.",
       conditionsRu: ["Зажигание IG ON", "Для пробуждения датчиков может потребоваться движение или давление > 150 kPa"],
       serviceActionId: "tpms-read-id-status",
     },
@@ -1540,7 +1769,7 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       srpRef: "PRG Work Support",
       explanationRu: "Считывает положение крышки багажника, питание привода и статусы препятствий.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22F18E", "22F197"],
+      payloads: ["221021", "221038", "22F18E", "22F197"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1549,13 +1778,13 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "seat-memory-read",
       nameEn: "Power Seat Memory Backup Read",
       nameRu: "Чтение памяти положений водительского сиденья (PSM)",
-      txHex: "752",
-      rxHex: "75A",
+      txHex: "754",
+      rxHex: "75C",
       category: "read",
       srpRef: "PSM-001..004.srp",
       explanationRu: "Опрашивает регистры положений памяти сиденья водителя.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["223201", "223202", "22142A", "22F18E"],
+      payloads: ["221021", "221039", "22103A", "22F18E"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1564,13 +1793,13 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "mird-memory-read",
       nameEn: "Door Mirror Memory Backup Read",
       nameRu: "Чтение памяти бокового зеркала водителя (DMI)",
-      txHex: "752",
-      rxHex: "75A",
+      txHex: "721",
+      rxHex: "729",
       category: "read",
       srpRef: "DMI-001..004.srp",
       explanationRu: "Опрашивает регистры памяти положения зеркала водителя.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22350B", "22350C", "22145E", "22F18E"],
+      payloads: ["221021", "221056", "22F18E"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1602,7 +1831,7 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       explanationRu:
         "Только чтение! Считывает статусы цепей подушек безопасности, преднатяжителей ремней, датчика присутствия пассажира ODS и статус блока.",
       conditionsRu: ["Зажигание IG ON", "Безопасная инспекция без изменения памяти SRS"],
-      payloads: ["221022", "221023", "221044", "221045", "22105E", "22F18E"],
+      payloads: ["22101B", "221046", "221047", "221048", "221049", "22F18E"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1611,8 +1840,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "lt-srh-zero",
       nameEn: "SRH / ADB Headlight Auto-Leveling Zero Initialization",
       nameRu: "Инициализация нулевого уровня корректора и поворотных фар SRH / ADB",
-      txHex: "74C",
-      rxHex: "754",
+      txHex: "747",
+      rxHex: "74F",
       category: "calibration",
       srpRef: "LCT-001..003.srp",
       explanationRu:
@@ -1641,8 +1870,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "dmn-profiles",
       nameEn: "DriverFocus DMS Camera Status & Profiles",
       nameRu: "Опрос инфракрасной камеры DriverFocus и профилей водителей",
-      txHex: "763",
-      rxHex: "76B",
+      txHex: "704",
+      rxHex: "70C",
       category: "inspection",
       srpRef: "DMS-001..003.srp",
       explanationRu: "Считывает диагностические регистры камеры мониторинга усталости и распознавания лица.",
@@ -1655,8 +1884,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "tlm-dcm-status",
       nameEn: "Telematics DCM / eCall & Antenna Check",
       nameRu: "Диагностика телематики Starlink DCM / кнопки SOS",
-      txHex: "765",
-      rxHex: "76D",
+      txHex: "776",
+      rxHex: "77E",
       category: "inspection",
       srpRef: "TLM-048..051.srp",
       explanationRu: "Проверяет статус модема DCM, резервной батареи eCall и антенн.",
@@ -1669,8 +1898,8 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "cgtw-mac-status",
       nameEn: "Central Gateway & MAC Bus Status Check",
       nameRu: "Проверка Центрального шлюза CGW и MAC-статуса шины CAN",
-      txHex: "750",
-      rxHex: "758",
+      txHex: "763",
+      rxHex: "76B",
       category: "inspection",
       srpRef: "CGW-001 / MAC-001..002.srp",
       explanationRu:
@@ -1686,12 +1915,13 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       nameEn: "Immobilizer Power & Relay Status (Read-Only)",
       nameRu: "Чтение питания и статуса реле зажигания (только чтение)",
       txHex: "750",
-      rxHex: "758",
+      rxHex: "769",
+      nTaHex: "C1",
       category: "read",
       explanationRu:
         "Функции регистрации ключей и привязки модулей вынесены в отдельный сервис «Кодирование Subaru (IMMO / RES)». Здесь доступно только безопасное чтение питания и идентификации блока.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22101B", "22F18E", "22F197"],
+      payloads: ["221021", "221025", "22F18E", "22F197"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1700,13 +1930,13 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "smtc-power-check",
       nameEn: "Smart Access Power & Start Relay Status (Read-Only)",
       nameRu: "Статус питания и кнопки Start/Stop (без регистрации ключей)",
-      txHex: "750",
-      rxHex: "758",
+      txHex: "7B4",
+      rxHex: "7BC",
       category: "read",
       explanationRu:
         "Регистрация смарт-ключей и привязка Remote Engine Start / Telematics CM выполняются в отдельном сервисе. Здесь доступно безопасное чтение питания.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22101B", "22F18E"],
+      payloads: ["221021", "22103D", "22F18E"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1715,12 +1945,12 @@ const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]
       id: "smtp-power-check",
       nameEn: "Push-Button Power Supply Check (Read-Only)",
       nameRu: "Проверка цепей питания ACC / IG1 / IG2 / Starter",
-      txHex: "750",
-      rxHex: "758",
+      txHex: "7C1",
+      rxHex: "7C9",
       category: "read",
       explanationRu: "Контролирует состояние реле питания кнопки Start-Stop.",
       conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22104E", "221052", "221057", "22F18E"],
+      payloads: ["221021", "221028", "221029", "22102B", "22F18E"],
       stopOnWriteSuccess: false,
     },
   ],
@@ -1789,13 +2019,13 @@ const CANCEL_CODES_BY_TX: Record<string, readonly SubaruCancelCodeSpec[]> = {
       readPayloads: ["22101E", "221033", "2210AB"],
     },
   ],
-  "763": [
+  "704": [
     {
       id: "dmn-cancel-stop",
       nameEn: "DriverFocus DMS Temporary Stop Status",
       nameRu: "Причины временной остановки камеры DriverFocus",
-      txHex: "763",
-      rxHex: "76B",
+      txHex: "704",
+      rxHex: "70C",
       explanationRu: "Проверяет флаги засветки ИК-камеры, перекрытия рулём или солнцезащитными очками.",
       readPayloads: ["221060", "221061", "221025"],
     },
@@ -2059,8 +2289,8 @@ const CUSTOMIZE_BY_SYSTEM_ID: Record<string, readonly SubaruCustomizeOptionSpec[
       id: "lt-cust-srh",
       nameEn: "SRH / HBA High Beam Assist Setting",
       nameRu: "Адаптивный дальний свет HBA и поворотные фары SRH",
-      txHex: "74C",
-      rxHex: "754",
+      txHex: "747",
+      rxHex: "74F",
       didHex: "10A1",
       categoryRu: "Освещение (LT)",
       defaultText: "ON",
@@ -2104,7 +2334,12 @@ export function getSubaruBlockProfile(system: Ssm4SystemEntry): SubaruBlockProfi
   const workSupport = sanitizeWorkSupport(rawWork);
   const cancelCodes = CANCEL_CODES_BY_TX[tx] ?? [];
   const customizeItems = CUSTOMIZE_BY_SYSTEM_ID[system.id] ?? [];
-  const signals = SSM4_SIGNALS.filter((s) => s.ecuId === system.ecuId);
+  const signals =
+    system.ssmDtmId === 0
+      ? []
+      : SSM4_SIGNALS.filter((s) =>
+          s.systemIds ? s.systemIds.includes(system.id) : s.ecuId === system.ecuId,
+        );
 
   const tabs: SubaruFunctionTabId[] = ["dtc"];
   if (cancelCodes.length > 0 || system.functions.includes(907)) {
@@ -2140,31 +2375,87 @@ export function getAllSubaruBlockProfiles(): SubaruBlockProfile[] {
 export interface SubaruCanTargetPair {
   txHex: string;
   rxHex: string;
+  nTaHex?: string;
+}
+
+export function subaruTargetReportKey(txHex: string, nTaHex?: string | null): string {
+  const cleanTx = txHex.trim().toUpperCase();
+  const cleanNta = nTaHex ? nTaHex.trim().toUpperCase().replace(/^0X/, "") : "";
+  return cleanNta ? `${cleanTx}:${cleanNta}` : cleanTx;
 }
 
 /**
- * Resolves ordered candidate CAN (tx, rx) pairs for a Subaru logical system.
- * On 2022–2026 SGP vehicles, Lineartronic CVT UDS (0x22 / 31 01) lives on 7A3→7AB
- * while older models use 7E1→7E9; legacy Meter/BIU/EyeSight/Keyless also have alternates.
+ * Resolves ordered candidate CAN (tx, rx, nTaHex) pairs for a Subaru logical system.
+ * Official SSM4 `Component.xml` pairs + SGP generation alternates:
+ * - Transmission: 7A3→7AB (SGP Gen2) and 7E1→7E9 (standard SSM4 TCM)
+ * - Engine: 7E0→7E8 and 7A2→7AA
+ * - Meter: 783→78B and 7C0→7C8
+ * - A/C: 7C4→7CC and 777→77F
+ * - Headlight: 747→74F and 74C→754
+ * - Cockpit / MFD: 7D0→7D8 and 7D5→7DD
+ * - Telematics: 776→77E and 765→76D
+ * - Keyless SMTP/SMTC: 7C1→7C9 / 7B4→7BC and 751→759
+ * - ISO-TP Extended sub-bus nodes (750 + N_TA C1/90/91/92/93/EC) stay strictly isolated on their N_TA!
  */
 export function getSubaruCandidateCanTargets(
   txHex: string,
   rxHex: string,
+  nTaHex?: string | null,
 ): SubaruCanTargetPair[] {
   const cleanTx = txHex.trim().toUpperCase();
   const cleanRx = rxHex.trim().toUpperCase();
-  const primary: SubaruCanTargetPair = { txHex: cleanTx, rxHex: cleanRx };
+  const cleanNta = nTaHex ? nTaHex.trim().toUpperCase().replace(/^0X/, "") : undefined;
+  const primary: SubaruCanTargetPair = cleanNta
+    ? { txHex: cleanTx, rxHex: cleanRx, nTaHex: cleanNta }
+    : { txHex: cleanTx, rxHex: cleanRx };
+
+  if (cleanNta) {
+    return [primary];
+  }
   if (cleanTx === "7E1") {
     return [{ txHex: "7A3", rxHex: "7AB" }, primary];
   }
+  if (cleanTx === "7E0") {
+    return [primary, { txHex: "7A2", rxHex: "7AA" }];
+  }
   if (cleanTx === "783") {
     return [primary, { txHex: "7C0", rxHex: "7C8" }];
+  }
+  if (cleanTx === "7C4") {
+    return [primary, { txHex: "777", rxHex: "77F" }];
   }
   if (cleanTx === "752") {
     return [primary, { txHex: "740", rxHex: "748" }];
   }
   if (cleanTx === "787") {
     return [primary, { txHex: "784", rxHex: "78C" }];
+  }
+  if (cleanTx === "747") {
+    return [primary, { txHex: "74C", rxHex: "754" }];
+  }
+  if (cleanTx === "74C") {
+    return [primary, { txHex: "747", rxHex: "74F" }];
+  }
+  if (cleanTx === "7D0") {
+    return [primary, { txHex: "7D5", rxHex: "7DD" }];
+  }
+  if (cleanTx === "7D5") {
+    return [primary, { txHex: "7D0", rxHex: "7D8" }];
+  }
+  if (cleanTx === "776") {
+    return [primary, { txHex: "765", rxHex: "76D" }];
+  }
+  if (cleanTx === "765") {
+    return [primary, { txHex: "776", rxHex: "77E" }];
+  }
+  if (cleanTx === "7C1" || cleanTx === "7B4") {
+    return [primary, { txHex: "751", rxHex: "759" }];
+  }
+  if (cleanTx === "757") {
+    return [primary, { txHex: "750", rxHex: "758", nTaHex: "7D" }];
+  }
+  if (cleanTx === "754") {
+    return [primary, { txHex: "750", rxHex: "758", nTaHex: "AB" }];
   }
   if (cleanTx === "750") {
     return [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
@@ -2174,21 +2465,21 @@ export function getSubaruCandidateCanTargets(
 
 /**
  * Picks the most informative DTC scan report for a logical SSM4 system across its
- * primary and alternate physical CAN IDs (e.g. 7E1 + 7A3 for Transmission, 750 + 7B4 + 751 for Keyless).
+ * primary and alternate physical CAN IDs (respecting ISO-TP Extended `nTaHex` isolation).
  */
 export function pickSubaruSystemReport(
-  system: Pick<Ssm4SystemEntry, "txHex">,
+  system: { txHex: string; rxHex?: string; nTaHex?: string },
   reportsByTx: Record<string, ModuleDtcReport>,
 ): ModuleDtcReport | undefined {
   const tx = system.txHex.trim().toUpperCase();
-  const keys =
-    tx === "7E1"
-      ? ["7E1", "7A3"]
-      : tx === "7E0"
-        ? ["7E0", "7A2"]
-        : tx === "750"
-          ? ["750", "7B4", "751"]
-          : [tx];
+  const rx = (system.rxHex ?? "7FF").trim().toUpperCase();
+  if (system.nTaHex) {
+    return reportsByTx[subaruTargetReportKey(tx, system.nTaHex)];
+  }
+  const candidatesFromTargets = getSubaruCandidateCanTargets(tx, rx).map((t) =>
+    subaruTargetReportKey(t.txHex, t.nTaHex),
+  );
+  const keys = Array.from(new Set(candidatesFromTargets));
 
   const candidates = keys
     .map((k) => reportsByTx[k])

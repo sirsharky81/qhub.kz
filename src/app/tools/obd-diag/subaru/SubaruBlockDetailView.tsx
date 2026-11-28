@@ -16,6 +16,7 @@ import {
   getSubaruBlockScanStatus,
   getSubaruCandidateCanTargets,
   isSubaruTxSafeToClear,
+  subaruTargetReportKey,
   type SubaruCanTargetPair,
   type SubaruFunctionTabId,
 } from "@/lib/obd/subaru-ssm4-modules";
@@ -33,8 +34,8 @@ interface Props {
   setBusy: (busy: boolean) => void;
   setError: (error: string | null) => void;
   report?: ModuleDtcReport;
-  onScanSingle: (txHex: string, rxHex: string, title: string) => void;
-  onClearSingle: (txHex: string, rxHex: string, title: string) => void;
+  onScanSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
+  onClearSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
   onBackToList: () => void;
 }
 
@@ -74,10 +75,11 @@ export function SubaruBlockDetailView({
   const [confirmClear, setConfirmClear] = useState(false);
 
   // Data Monitor state
+  const defaultSignalCount = system.id === "sys-tpm" ? Math.min(13, MAX_LIVE) : 10;
   const [customListFilter, setCustomListFilter] = useState<string>("ALL");
   const [sigQuery, setSigQuery] = useState("");
   const [pickedIds, setPickedIds] = useState<string[]>(() =>
-    profile.signals.slice(0, 8).map((s) => s.id),
+    profile.signals.slice(0, defaultSignalCount).map((s) => s.id),
   );
   const [liveActive, setLiveActive] = useState(false);
   const [liveStatusNote, setLiveStatusNote] = useState<string | null>(null);
@@ -91,6 +93,26 @@ export function SubaruBlockDetailView({
 
   // ECU Info state
   const [ecuInfoRows, setEcuInfoRows] = useState<EcuInfoRow[]>([]);
+
+  useEffect(() => {
+    liveStopRef.current = true;
+    setLiveActive(false);
+    setLiveStatusNote(null);
+    setLiveValues({});
+    setLiveMinMax({});
+    setCsvSamples([]);
+    setCustomizeValues({});
+    setEcuInfoRows([]);
+    setSelectedFn(null);
+    setCustomListFilter("ALL");
+    setSigQuery("");
+    setActiveTab("dtc");
+    setPickedIds(
+      profile.signals
+        .slice(0, system.id === "sys-tpm" ? Math.min(13, MAX_LIVE) : 10)
+        .map((s) => s.id),
+    );
+  }, [system.id, profile.signals]);
 
   useEffect(() => {
     return () => {
@@ -158,16 +180,18 @@ export function SubaruBlockDetailView({
     setError(null);
     const localMinMax = new Map<string, { min: number; max: number }>();
 
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex);
+    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
     const openedSessions = new Map<string, SubaruCanTargetPair>();
-    const ensureSessionOpen = async (target: SubaruCanTargetPair) => {
-      const key = `${target.txHex}->${target.rxHex}`;
-      if (openedSessions.has(key)) return;
+    const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
+    const openExtendedSessionOnce = async (target: SubaruCanTargetPair): Promise<boolean> => {
+      const key = targetKey(target);
+      if (openedSessions.has(key)) return false;
       openedSessions.set(key, target);
       try {
-        await session.sendUds("6", target.txHex, target.rxHex, "10 03", false);
+        await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
+        return true;
       } catch {
-        /* some ECUs don't require 10 03 for Mode 01 / 22 */
+        return false;
       }
     };
 
@@ -190,14 +214,21 @@ export function SubaruBlockDetailView({
           for (const activeTarget of openedSessions.values()) {
             if (liveStopRef.current) break;
             try {
-              await session.sendUds("6", activeTarget.txHex, activeTarget.rxHex, "3E 00", false);
+              await session.sendUds(
+                "6",
+                activeTarget.txHex,
+                activeTarget.rxHex,
+                "3E 00",
+                false,
+                activeTarget.nTaHex,
+              );
             } catch {
               /* ignore keepalive errors */
             }
           }
         }
 
-        // Group identical requests (e.g. same DID/PID) to avoid duplicate CAN traffic
+        // Group identical requests (e.g. multi-wheel TPMS DID $1022/$1021/$1028) to avoid duplicate CAN traffic
         const byReq = new Map<string, { reqSpaced: string; signals: Ssm4SignalDef[] }>();
         for (const sig of pickedSignals) {
           const built = buildSsm4RequestHex(sig);
@@ -224,38 +255,83 @@ export function SubaruBlockDetailView({
 
           const tryOrder: SubaruCanTargetPair[] =
             cachedTarget != null
-              ? [cachedTarget, ...candidates.filter((c) => c.txHex !== cachedTarget.txHex)]
-              : [preferredTarget, ...candidates.filter((c) => c.txHex !== preferredTarget.txHex)];
+              ? [cachedTarget, ...candidates.filter((c) => targetKey(c) !== targetKey(cachedTarget))]
+              : [preferredTarget, ...candidates.filter((c) => targetKey(c) !== targetKey(preferredTarget))];
 
-          let matchedParsed: Awaited<ReturnType<typeof session.sendUds>>["parsed"] | null = null;
+          let matchedDecodedById: Record<string, ReturnType<typeof decodeSsm4SignalPayload>> | null =
+            null;
           let matchedTarget: SubaruCanTargetPair | null = null;
+          const isUds22 = cleanReq.startsWith("22");
 
           for (const target of tryOrder) {
             if (liveStopRef.current) break;
-            await ensureSessionOpen(target);
-            try {
-              const { parsed } = await session.sendUds(
+            const probeTarget = async () =>
+              session.sendUds(
                 "6",
                 target.txHex,
                 target.rxHex,
                 group.reqSpaced,
                 false,
+                target.nTaHex,
               );
+
+            try {
+              let { parsed } = await probeTarget();
+              if (parsed.kind !== "positive" && isUds22 && !openedSessions.has(targetKey(target))) {
+                const openedNow = await openExtendedSessionOnce(target);
+                if (openedNow && !liveStopRef.current) {
+                  ({ parsed } = await probeTarget());
+                }
+              }
+
               if (parsed.kind === "positive") {
-                matchedParsed = parsed;
-                matchedTarget = target;
-                break;
+                const decodedMap: Record<string, ReturnType<typeof decodeSsm4SignalPayload>> = {};
+                let anyDecoded = false;
+                for (const sig of group.signals) {
+                  const d = decodeSsm4SignalPayload(sig, parsed.payload);
+                  decodedMap[sig.id] = d;
+                  if (d !== null) anyDecoded = true;
+                }
+                if (anyDecoded) {
+                  matchedDecodedById = decodedMap;
+                  matchedTarget = target;
+                  break;
+                }
               }
             } catch {
-              /* try next candidate CAN target */
+              if (isUds22 && !openedSessions.has(targetKey(target))) {
+                const openedNow = await openExtendedSessionOnce(target);
+                if (openedNow && !liveStopRef.current) {
+                  try {
+                    const { parsed } = await probeTarget();
+                    if (parsed.kind === "positive") {
+                      const decodedMap: Record<string, ReturnType<typeof decodeSsm4SignalPayload>> =
+                        {};
+                      let anyDecoded = false;
+                      for (const sig of group.signals) {
+                        const d = decodeSsm4SignalPayload(sig, parsed.payload);
+                        decodedMap[sig.id] = d;
+                        if (d !== null) anyDecoded = true;
+                      }
+                      if (anyDecoded) {
+                        matchedDecodedById = decodedMap;
+                        matchedTarget = target;
+                        break;
+                      }
+                    }
+                  } catch {
+                    /* try next candidate CAN target */
+                  }
+                }
+              }
             }
           }
 
-          if (matchedParsed && matchedTarget) {
+          if (matchedDecodedById && matchedTarget) {
             resolvedTargetByReq.set(cleanReq, matchedTarget);
             preferredTarget = matchedTarget;
             for (const sig of group.signals) {
-              const decoded = decodeSsm4SignalPayload(sig, matchedParsed.payload);
+              const decoded = matchedDecodedById[sig.id] ?? null;
               if (decoded) positiveCount++;
               nextValues[sig.id] = {
                 text: decoded?.text ?? "—",
@@ -297,7 +373,14 @@ export function SubaruBlockDetailView({
       setLiveActive(false);
       for (const activeTarget of openedSessions.values()) {
         try {
-          await session.sendUds("6", activeTarget.txHex, activeTarget.rxHex, "10 01", false);
+          await session.sendUds(
+            "6",
+            activeTarget.txHex,
+            activeTarget.rxHex,
+            "10 01",
+            false,
+            activeTarget.nTaHex,
+          );
         } catch {
           /* ignore */
         }
@@ -332,8 +415,9 @@ export function SubaruBlockDetailView({
     if (!ready) return;
     setBusy(true);
     setError(null);
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex);
+    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
     const opened = new Map<string, SubaruCanTargetPair>();
+    const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
       if (system.txHex.trim().toUpperCase() === "787") {
         await session.prepareSubaruGateway();
@@ -341,8 +425,8 @@ export function SubaruBlockDetailView({
       let preferred = candidates[0]!;
       for (const c of candidates) {
         try {
-          await session.sendUds("6", c.txHex, c.rxHex, "10 03", false);
-          opened.set(`${c.txHex}->${c.rxHex}`, c);
+          await session.sendUds("6", c.txHex, c.rxHex, "10 03", false, c.nTaHex);
+          opened.set(targetKey(c), c);
           preferred = c;
           break;
         } catch {
@@ -360,7 +444,7 @@ export function SubaruBlockDetailView({
         { label: "VIN", cmd: "22 F1 90", sid: 0x22, didHex: "F190" },
         { label: "Счётчик запусков и таймер IG", cmd: "22 10 1E", sid: 0x22, didHex: "101E" },
       ];
-      if (system.txHex === "7E0" || system.txHex === "7E1") {
+      if (!system.nTaHex && (system.txHex === "7E0" || system.txHex === "7E1")) {
         probes.push(
           { label: "OBD Calibration ID", cmd: "09 04", sid: 0x09, didHex: "0904" },
           { label: "OBD CVN", cmd: "09 06", sid: 0x09, didHex: "0906" },
@@ -369,21 +453,28 @@ export function SubaruBlockDetailView({
 
       const out: EcuInfoRow[] = [];
       for (const p of probes) {
-        const order = [preferred, ...candidates.filter((c) => c.txHex !== preferred.txHex)];
+        const order = [preferred, ...candidates.filter((c) => targetKey(c) !== targetKey(preferred))];
         let resolvedValue: string | null = null;
         let sawNegative = false;
         for (const target of order) {
-          const key = `${target.txHex}->${target.rxHex}`;
+          const key = targetKey(target);
           if (!opened.has(key)) {
             opened.set(key, target);
             try {
-              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false);
+              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
             } catch {
               /* ignore */
             }
           }
           try {
-            const { parsed } = await session.sendUds("6", target.txHex, target.rxHex, p.cmd, false);
+            const { parsed } = await session.sendUds(
+              "6",
+              target.txHex,
+              target.rxHex,
+              p.cmd,
+              false,
+              target.nTaHex,
+            );
             if (parsed.kind === "positive") {
               preferred = target;
               resolvedValue = formatSubaruUserValue(parsed.payload, p.sid, target.txHex);
@@ -406,7 +497,7 @@ export function SubaruBlockDetailView({
     } finally {
       for (const target of opened.values()) {
         try {
-          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false);
+          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false, target.nTaHex);
         } catch {
           /* ignore */
         }
@@ -419,8 +510,9 @@ export function SubaruBlockDetailView({
     if (!ready || profile.customizeItems.length === 0) return;
     setBusy(true);
     setError(null);
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex);
+    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
     const opened = new Map<string, SubaruCanTargetPair>();
+    const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
       if (system.txHex.trim().toUpperCase() === "787") {
         await session.prepareSubaruGateway();
@@ -428,8 +520,8 @@ export function SubaruBlockDetailView({
       let preferred = candidates[0]!;
       for (const c of candidates) {
         try {
-          await session.sendUds("6", c.txHex, c.rxHex, "10 03", false);
-          opened.set(`${c.txHex}->${c.rxHex}`, c);
+          await session.sendUds("6", c.txHex, c.rxHex, "10 03", false, c.nTaHex);
+          opened.set(targetKey(c), c);
           preferred = c;
           break;
         } catch {
@@ -440,14 +532,14 @@ export function SubaruBlockDetailView({
       const uniqueDids = Array.from(new Set(profile.customizeItems.map((i) => i.didHex.toUpperCase())));
       const didResponses: Record<string, string> = {};
       for (const did of uniqueDids) {
-        const order = [preferred, ...candidates.filter((c) => c.txHex !== preferred.txHex)];
+        const order = [preferred, ...candidates.filter((c) => targetKey(c) !== targetKey(preferred))];
         let text = "Нет ответа / отказ";
         for (const target of order) {
-          const key = `${target.txHex}->${target.rxHex}`;
+          const key = targetKey(target);
           if (!opened.has(key)) {
             opened.set(key, target);
             try {
-              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false);
+              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
             } catch {
               /* ignore */
             }
@@ -459,6 +551,7 @@ export function SubaruBlockDetailView({
               target.rxHex,
               `22 ${did.slice(0, 2)} ${did.slice(2)}`,
               false,
+              target.nTaHex,
             );
             if (parsed.kind === "positive") {
               preferred = target;
@@ -481,7 +574,7 @@ export function SubaruBlockDetailView({
     } finally {
       for (const target of opened.values()) {
         try {
-          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false);
+          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false, target.nTaHex);
         } catch {
           /* ignore */
         }
@@ -580,7 +673,12 @@ export function SubaruBlockDetailView({
                 type="button"
                 disabled={!ready || busy}
                 onClick={() =>
-                  onScanSingle(system.txHex, system.rxHex, `${system.nameEn} (${system.abbr})`)
+                  onScanSingle(
+                    system.txHex,
+                    system.rxHex,
+                    `${system.nameEn} (${system.abbr})`,
+                    system.nTaHex,
+                  )
                 }
                 className="rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
               >
@@ -614,7 +712,12 @@ export function SubaruBlockDetailView({
                   disabled={busy}
                   onClick={() => {
                     setConfirmClear(false);
-                    onClearSingle(system.txHex, system.rxHex, `${system.nameEn} (${system.abbr})`);
+                    onClearSingle(
+                      system.txHex,
+                      system.rxHex,
+                      `${system.nameEn} (${system.abbr})`,
+                      system.nTaHex,
+                    );
                   }}
                   className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
                 >

@@ -225,6 +225,7 @@ export interface ModuleDtcItem {
 export interface ModuleDtcReport {
   txHex: string;
   rxHex: string;
+  nTaHex?: string;
   title: string;
   safetyCritical: boolean;
   canSafeClear: boolean;
@@ -241,6 +242,7 @@ export interface ModuleDtcReport {
 export interface ModuleDtcTarget {
   tx: number;
   rx: number;
+  nTaHex?: string;
   title: string;
   safetyCritical: boolean;
   canSafeClear: boolean;
@@ -364,6 +366,7 @@ export class ObdBleSession {
     rx: string,
     request: string,
     developer: boolean,
+    nTaHex?: string | null,
   ): Promise<{ raw: string; parsed: UdsParsed }> {
     const gate = assessUdsRequest(request, developer);
     if (!gate.ok) throw new Error(gate.message);
@@ -378,6 +381,8 @@ export class ObdBleSession {
       Number.parseInt(txId, 16),
       rxId ? Number.parseInt(rxId, 16) : undefined,
       request,
+      5_000,
+      nTaHex,
     );
     return { raw, parsed: parseUdsResponse(raw, gate.sid) };
   }
@@ -444,7 +449,12 @@ export class ObdBleSession {
    * on Mitsubishi Pajero Sport III (`773 → 774`), Outlander/ASX (`600 → 500`), or Subaru SGP (`752 → 75A`).
    */
   async readTpmsSensors(
-    target: "mitsubishi-auto" | "mitsubishi-773" | "mitsubishi-600" | "subaru-752" = "mitsubishi-auto",
+    target:
+      | "mitsubishi-auto"
+      | "mitsubishi-773"
+      | "mitsubishi-600"
+      | "subaru-753"
+      | "subaru-752" = "mitsubishi-auto",
   ): Promise<TpmsModuleReport> {
     this.requireAdapter();
     await this.waitLeave();
@@ -558,6 +568,7 @@ export class ObdBleSession {
   async runSubaruUdsProcedure(options: {
     txHex: string;
     rxHex: string;
+    nTaHex?: string;
     payloads: readonly string[];
     stopOnWriteSuccess?: boolean;
     requireCgwFilterRemove?: boolean;
@@ -909,7 +920,8 @@ export class ObdBleSession {
       { tx: 0x7a2, rx: 0x7aa, title: "Силовая установка 2.4 TURBO / КПП SGP (7A2 → 7AA)" },
       { tx: 0x7e1, rx: 0x7e9, title: "Коробка передач / Вариатор CVT OBD (7E1 → 7E9)" },
       { tx: 0x783, rx: 0x78b, title: "Приборка SGP (METER 783 → 78B)" },
-      { tx: 0x752, rx: 0x75a, title: "Боди-модуль BIU / TPMS (Integ. Unit 752 → 75A)" },
+      { tx: 0x752, rx: 0x75a, title: "Боди-модуль BIU (Body Control 752 → 75A)" },
+      { tx: 0x753, rx: 0x75b, title: "Контроль давления в шинах TPMS (753 → 75B)" },
       { tx: 0x787, rx: 0x78f, title: "Камера EyeSight SGP (787 → 78F)" },
       { tx: 0x7c4, rx: 0x7cc, title: "Климат-контроль A/C (7C4 → 7CC)" },
       { tx: 0x786, rx: 0x78e, title: "Сонары / Парктроник RAB (786 → 78E)" },
@@ -1617,7 +1629,14 @@ export class ObdBleSession {
       {
         tx: 0x752,
         rx: 0x75a,
-        title: "Боди-модуль BIU / TPMS (752 → 75A)",
+        title: "Боди-модуль BIU (752 → 75A)",
+        safetyCritical: false,
+        canSafeClear: true,
+      },
+      {
+        tx: 0x753,
+        rx: 0x75b,
+        title: "Контроль давления в шинах TPMS (753 → 75B)",
         safetyCritical: false,
         canSafeClear: true,
       },
@@ -1801,7 +1820,7 @@ export class ObdBleSession {
 
         if (!kwpSessionOpened) {
           try {
-            const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900);
+            const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex);
             const p10 = parseUdsResponse(raw10, 0x10);
             if (p10.kind !== "empty") {
               responded = true;
@@ -1850,7 +1869,7 @@ export class ObdBleSession {
         let uds19ReadPositive = false;
         if (!kwpReadPositive && (responded || target.mode03Fallback || !allowMitsubishiKwp)) {
           try {
-            const raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400);
+            const raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
             const p19 = parseUdsResponse(raw19, 0x19);
             if (p19.kind === "positive") {
               responded = true;
@@ -1984,7 +2003,7 @@ export class ObdBleSession {
         // If responded, quickly read F197 / F18E if available
         if (responded) {
           try {
-            const raw97 = await this.udsExchange(target.tx, target.rx, "22F197", 800);
+            const raw97 = await this.udsExchange(target.tx, target.rx, "22F197", 800, target.nTaHex);
             const p97 = parseUdsResponse(raw97, 0x22);
             if (p97.kind === "positive" && p97.payload.length > 2) {
               const txt = p97.payload
@@ -1999,7 +2018,7 @@ export class ObdBleSession {
             /* ignore */
           }
           try {
-            const raw8e = await this.udsExchange(target.tx, target.rx, "22F18E", 800);
+            const raw8e = await this.udsExchange(target.tx, target.rx, "22F18E", 800, target.nTaHex);
             const p8e = parseUdsResponse(raw8e, 0x22);
             if (p8e.kind === "positive" && p8e.payload.length > 2) {
               const txt = p8e.payload
@@ -2037,7 +2056,7 @@ export class ObdBleSession {
           }
           if (sessionOpened) {
             try {
-              await this.udsExchange(target.tx, target.rx, "1001", 700);
+              await this.udsExchange(target.tx, target.rx, "1001", 700, target.nTaHex);
             } catch {
               /* ignore */
             }
@@ -2054,6 +2073,7 @@ export class ObdBleSession {
         out.push({
           txHex,
           rxHex,
+          ...(target.nTaHex ? { nTaHex: target.nTaHex } : {}),
           title: visibleTitle,
           safetyCritical: target.safetyCritical,
           canSafeClear: target.canSafeClear,
@@ -2086,6 +2106,7 @@ export class ObdBleSession {
     protocol: CanProtocol,
     txHex: string,
     rxHex: string,
+    nTaHex?: string | null,
   ): Promise<string> {
     const cleanTx = txHex.trim().toUpperCase();
     const cleanRx = rxHex.trim().toUpperCase();
@@ -2104,7 +2125,7 @@ export class ObdBleSession {
     const rxNum = cleanRx ? Number.parseInt(cleanRx, 16) : undefined;
     let mode04Cleared = false;
 
-    if (cleanTx === "7E0" || cleanTx === "7E1") {
+    if ((cleanTx === "7E0" || cleanTx === "7E1") && !nTaHex) {
       try {
         const raw04 = await this.udsExchange(txNum, rxNum, "04", 3_000);
         const p04 = parseUdsResponse(raw04, 0x04);
@@ -2115,19 +2136,19 @@ export class ObdBleSession {
     }
 
     try {
-      await this.udsExchange(txNum, rxNum, "1003", 1_000);
+      await this.udsExchange(txNum, rxNum, "1003", 1_000, nTaHex);
     } catch {
       /* ignore */
     }
     try {
-      const raw14 = await this.udsExchange(txNum, rxNum, "14FFFFFF", 3_000);
+      const raw14 = await this.udsExchange(txNum, rxNum, "14FFFFFF", 3_000, nTaHex);
       const p14 = parseUdsResponse(raw14, 0x14);
       if (p14.kind === "positive") {
         return `Коды ошибок блока ${cleanTx} сброшены (UDS 14 FF FF FF OK)`;
       }
       // Fallback to KWP2000 10 92 + 14 FF 00 for Mitsubishi modules (including SRS 6E0, ABS/ASC 784, ECM 7E0, TCM 7E1, ETACS 620)
-      await this.udsExchange(txNum, rxNum, "1092", 1_000);
-      const rawKwp14 = await this.udsExchange(txNum, rxNum, "14FF00", 3_000);
+      await this.udsExchange(txNum, rxNum, "1092", 1_000, nTaHex);
+      const rawKwp14 = await this.udsExchange(txNum, rxNum, "14FF00", 3_000, nTaHex);
       const pKwp14 = parseUdsResponse(rawKwp14, 0x14);
       if (pKwp14.kind === "positive") {
         return `Коды ошибок блока ${cleanTx} сброшены (KWP 14 FF 00 OK)`;
@@ -2141,12 +2162,12 @@ export class ObdBleSession {
       throw new Error(`Блок ${cleanTx} не подтвердил сброс ошибок.`);
     } finally {
       try {
-        await this.udsExchange(txNum, rxNum, "1001", 800);
+        await this.udsExchange(txNum, rxNum, "1001", 800, nTaHex);
       } catch {
         /* ignore */
       }
       try {
-        await this.udsExchange(txNum, rxNum, "1081", 800);
+        await this.udsExchange(txNum, rxNum, "1081", 800, nTaHex);
       } catch {
         /* ignore */
       }
@@ -2440,14 +2461,15 @@ export class ObdBleSession {
     rx: number | undefined,
     request: string,
     timeoutMs = 5_000,
+    extAddrHex?: string | null,
   ): Promise<string> {
     const send = async () => {
-      if (rx == null && tx >= 0x7e0 && tx <= 0x7e7) {
-        await this.elm!.setCanHeader(tx, undefined);
+      if (rx == null && tx >= 0x7e0 && tx <= 0x7e7 && !extAddrHex) {
+        await this.elm!.setCanHeader(tx, undefined, null);
         await this.elm!.clearRxFilter();
       } else {
         const effectiveRx = rx ?? ((tx + 8) & 0x7ff);
-        await this.elm!.setCanHeader(tx, effectiveRx);
+        await this.elm!.setCanHeader(tx, effectiveRx, extAddrHex);
       }
       return this.elm!.sendPayload(request, timeoutMs);
     };

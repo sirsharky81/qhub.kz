@@ -7,7 +7,12 @@ import {
   decodeMitsubishiServiceReminder21BC,
   type MitsubishiServiceExecutionResult,
 } from "./mitsubishi-service-procedures";
-import { decodeSubaruTpmsBytes } from "./subaru-decode";
+import {
+  decodeSubaruTpms4WheelIds,
+  decodeSubaruTpms4WheelPressures,
+  decodeSubaruTpms4WheelStatuses,
+  decodeSubaruTpmsBytes,
+} from "./subaru-decode";
 import { parseKwpDtcs18, parseUdsResponse } from "./uds";
 
 export interface MitsubishiTcmTelemetry {
@@ -1064,93 +1069,135 @@ export function applyMitsubishiTpmsDtcStatus(
 }
 
 /**
- * Read TPMS Tire Pressures, Temperatures, and Registered Sensor IDs on Mitsubishi (`773->774` OSS/TPMS or `600->500` KOS/TPMS)
- * or Subaru (`752->75A` BIU/TPMS).
+ * Read TPMS Tire Pressures, Statuses/Battery Flags, and Registered Sensor IDs on
+ * Mitsubishi (`773->774` OSS/TPMS or `600->500` KOS/TPMS) or Subaru (`753->75B` TPMS).
+ * Note: Subaru BIU `752->75A` DIDs `1021..1024` are power supply voltages (`0.0843 V`), NOT tire pressures!
+ * Official Subaru SSM4 `12073_DTM.xml` / `12071_DTM.xml` on `753->75B`:
+ * - `22 1022` (4 bytes): `FL (byte 0), FR (byte 1), RR (byte 2), RL (byte 3)` at `raw * 1.379 kPa` (`0.2 PSI`)
+ * - `22 1021` (4 bytes): `FL, FR, RR, RL` status / battery flags
+ * - `22 1028` (16 or 12 bytes): `FL, FR, RR, RL` Registered Sensor IDs
  */
 export async function readTpmsSensors(
   elm: Elm327Client,
-  target: "mitsubishi-auto" | "mitsubishi-773" | "mitsubishi-600" | "subaru-752",
+  target:
+    | "mitsubishi-auto"
+    | "mitsubishi-773"
+    | "mitsubishi-600"
+    | "subaru-753"
+    | "subaru-752",
 ): Promise<TpmsModuleReport> {
-  if (target === "subaru-752") {
-    await elm.setCanHeader(0x752, 0x75a);
-    try {
-      await elm.sendPayload("1003", 1_200);
-    } catch {
-      /* ignore */
-    }
-    const wheels: TpmsWheelReading[] = [];
+  if (target === "subaru-753" || target === "subaru-752") {
+    await elm.setCanHeader(0x753, 0x75b);
+    let openedExt = false;
     const rawParts: string[] = [];
     let partNumber: string | null = null;
-    try {
-      const r8e = await elm.sendPayload("22F18E", 1_000);
-      const p8e = parseUdsResponse(r8e, 0x22);
-      if (p8e.kind === "positive" && p8e.payload.length > 2) {
-        partNumber = p8e.payload
-          .slice(2)
-          .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ""))
-          .join("")
-          .trim();
-      }
-    } catch {
-      /* ignore */
-    }
 
-    for (const [idx, didHex] of (["1021", "1022", "1023", "1024"] as const).entries()) {
-      const wheelIndex = (idx + 1) as 1 | 2 | 3 | 4;
+    const queryDid = async (didHex: string): Promise<number[] | null> => {
       try {
-        const raw = await elm.sendPayload(`22${didHex}`, 1_200);
-        const parsed = parseUdsResponse(raw, 0x22);
-        if (parsed.kind === "positive" && parsed.payload.length >= 3) {
-          const dataBytes = parsed.payload.slice(2);
-          const decoded = decodeSubaruTpmsBytes(dataBytes);
-          rawParts.push(
-            `${didHex}:${dataBytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("")}`,
-          );
-          wheels.push({
-            wheelIndex,
-            defaultLabel: DEFAULT_WHEEL_NAMES[wheelIndex],
-            sensorIdHex: null,
-            pressureBar: decoded?.bar ?? null,
-            pressureKpa: decoded ? Math.round(decoded.kpa) : null,
-            pressurePsi: decoded?.psi ?? null,
-            temperatureC: decoded?.temperatureC ?? null,
-            statusText: decoded ? "OK" : "Нет давления",
-          });
-        } else {
-          wheels.push({
-            wheelIndex,
-            defaultLabel: DEFAULT_WHEEL_NAMES[wheelIndex],
-            sensorIdHex: null,
-            pressureBar: null,
-            pressureKpa: null,
-            pressurePsi: null,
-            temperatureC: null,
-            statusText: "Нет ответа",
-          });
+        const r1 = await elm.sendPayload(`22${didHex}`, 1_500);
+        const p1 = parseUdsResponse(r1, 0x22);
+        if (p1.kind === "positive" && p1.payload.length >= 3) {
+          return p1.payload.slice(2);
         }
       } catch {
-        wheels.push({
-          wheelIndex,
-          defaultLabel: DEFAULT_WHEEL_NAMES[wheelIndex],
-          sensorIdHex: null,
-          pressureBar: null,
-          pressureKpa: null,
-          pressurePsi: null,
-          temperatureC: null,
-          statusText: "Ошибка",
-        });
+        /* fallback to 10 03 */
+      }
+      if (!openedExt) {
+        openedExt = true;
+        try {
+          await elm.sendPayload("1003", 1_200);
+        } catch {
+          /* ignore */
+        }
+        try {
+          const r2 = await elm.sendPayload(`22${didHex}`, 1_500);
+          const p2 = parseUdsResponse(r2, 0x22);
+          if (p2.kind === "positive" && p2.payload.length >= 3) {
+            return p2.payload.slice(2);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      return null;
+    };
+
+    const p8e = await queryDid("F18E");
+    if (p8e && p8e.length > 0) {
+      partNumber =
+        p8e
+          .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ""))
+          .join("")
+          .trim() || null;
+    }
+
+    const data1022 = await queryDid("1022");
+    const data1021 = await queryDid("1021");
+    const data1028 = await queryDid("1028");
+
+    if (data1022) {
+      rawParts.push(
+        `1022:${data1022.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("")}`,
+      );
+    }
+    if (data1021) {
+      rawParts.push(
+        `1021:${data1021.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("")}`,
+      );
+    }
+    if (data1028) {
+      rawParts.push(
+        `1028:${data1028.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("")}`,
+      );
+    }
+
+    const decodedPressures = data1022 ? decodeSubaruTpms4WheelPressures(data1022) : null;
+    const decodedStatuses = data1021 ? decodeSubaruTpms4WheelStatuses(data1021) : null;
+    const decodedIds = data1028 ? decodeSubaruTpms4WheelIds(data1028) : null;
+
+    const SUBARU_WHEEL_LABELS: Record<1 | 2 | 3 | 4, string> = {
+      1: "Переднее левое (FL)",
+      2: "Переднее правое (FR)",
+      3: "Заднее правое (RR)",
+      4: "Заднее левое (RL)",
+    };
+
+    const wheels: TpmsWheelReading[] = ([1, 2, 3, 4] as const).map((wheelIndex, idx) => {
+      const pSlot = decodedPressures?.[idx]?.reading ?? null;
+      const stSlot = decodedStatuses?.[idx] ?? null;
+      const idSlot = decodedIds?.[idx]?.idHex ?? null;
+      const statusText = stSlot
+        ? stSlot.textRu
+        : pSlot
+          ? "Норма (OK)"
+          : data1022
+            ? "Ожидание датчика"
+            : "Нет ответа";
+      return {
+        wheelIndex,
+        defaultLabel: SUBARU_WHEEL_LABELS[wheelIndex],
+        sensorIdHex: idSlot,
+        pressureBar: pSlot?.bar ?? null,
+        pressureKpa: pSlot ? Math.round(pSlot.kpa) : null,
+        pressurePsi: pSlot?.psi ?? null,
+        temperatureC: null,
+        statusText,
+      };
+    });
+
+    if (openedExt) {
+      try {
+        await elm.sendPayload("1001", 800);
+      } catch {
+        /* ignore */
       }
     }
-    try {
-      await elm.sendPayload("1001", 800);
-    } catch {
-      /* ignore */
-    }
+
     return {
       brand: "subaru",
-      moduleName: "Subaru BIU / TPMS (752 → 75A)",
-      txHex: "752",
-      rxHex: "75A",
+      moduleName: "Subaru TPMS (753 → 75B)",
+      txHex: "753",
+      rxHex: "75B",
       partNumber,
       activeSet: 1,
       wheels,
