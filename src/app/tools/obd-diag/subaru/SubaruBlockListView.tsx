@@ -57,10 +57,10 @@ export function SubaruBlockListView({ reportsByTx, onSelectBlock }: Props) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-gray-900">
-              Target Each System · Выбор блока SSM4 ({profiles.length})
+              Выбор блока управления ({profiles.length})
             </h3>
             <p className="mt-0.5 text-[11px] text-gray-500">
-              Выберите блок — откроется отдельная страница блока с вкладками функций (DTC, Cancel Code, Data Monitor, Active Test, Work Support, Customize, ECU Info).
+              Выберите блок управления — откроется страница с вкладками функций (DTC, Cancel Code, Data Monitor, Active Test, Work Support, Customize, ECU Info).
             </p>
           </div>
         </div>

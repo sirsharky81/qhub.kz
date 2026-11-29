@@ -235,7 +235,7 @@ export default function ObdDiagClient({
         setError(
           isMitsuMode
             ? `${msg} Адаптер уже подключён — вкладки MMC, OBD2 Live и CAN / UDS доступны, либо включите зажигание и нажмите «Повторить связь с ЭБУ».`
-            : `${msg} Адаптер уже подключён — вкладки SSM4 и CAN / UDS доступны, либо включите зажигание и нажмите «Повторить связь с ЭБУ».`,
+            : `${msg} Адаптер уже подключён — вкладки Diagnostic и CAN / UDS доступны, либо включите зажигание и нажмите «Повторить связь с ЭБУ».`,
         );
       }
     });
@@ -325,7 +325,7 @@ export default function ObdDiagClient({
         <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-[11px] uppercase tracking-wider text-gray-500">
-              {isMitsuMode ? "QHub · MMC" : "QHub · SSM4 & OBD-II"}
+              {isMitsuMode ? "QHub · MMC" : "QHub · Diagnostics & OBD-II"}
             </p>
             <h1 className="text-xl font-semibold">
               {isMitsuMode ? "Mitsubishi Diagnostics" : "Subaru Diagnostics"}

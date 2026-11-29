@@ -335,7 +335,7 @@ export function SubaruFunctionPageView({
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
           <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
             <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
-              Explanation (Описание SSM4)
+              Описание
             </div>
             <p className="mt-1 text-xs leading-relaxed text-gray-800">
               {selectedFn.item.explanationRu}

@@ -966,7 +966,7 @@ export function SubaruBlockDetailView({
           </div>
           {profile.activeTests.length === 0 ? (
             <p className="text-xs text-gray-500">
-              Для этого блока нет активных тестов в SSM4.
+              Для этого блока нет активных тестов.
             </p>
           ) : (
             <div className="space-y-1.5">
@@ -1067,7 +1067,7 @@ export function SubaruBlockDetailView({
                 F6 Customize · Настройки персонализации блока {system.abbr}
               </h4>
               <p className="text-[11px] text-gray-500">
-                Считывает текущие настройки блока и показывает доступные в SSM4 варианты.
+                Считывает текущие настройки блока и показывает доступные варианты.
               </p>
             </div>
             {profile.customizeItems.length > 0 && (

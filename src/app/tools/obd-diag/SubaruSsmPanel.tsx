@@ -451,7 +451,7 @@ export function SubaruSsmPanel({
       <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] font-medium text-gray-500">
-            <span>Модель Subaru (SSM4)</span>
+            <span>Модель Subaru</span>
             <select
               value={selectedVehicleId}
               onChange={(e) => {
@@ -539,7 +539,7 @@ export function SubaruSsmPanel({
               : "text-gray-600 hover:text-gray-900"
           }`}
         >
-          Блоки (Target Each System)
+          Блоки управления
           {selectedSystem ? ` · ${selectedSystem.abbr}` : ""}
         </button>
       </div>
