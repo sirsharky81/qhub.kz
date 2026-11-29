@@ -83,6 +83,7 @@ export function MessengerLoginClient() {
   const [otpPurpose, setOtpPurpose] = useState<OtpPurpose>("register");
   const [otpChannel, setOtpChannel] = useState<OtpChannel>("call");
   const [callTo, setCallTo] = useState("");
+  const [otpPollToken, setOtpPollToken] = useState("");
   const [otpLive, setOtpLive] = useState(false);
   const [otpSending, setOtpSending] = useState(false);
   const [resendAfterSec, setResendAfterSec] = useState(0);
@@ -168,6 +169,7 @@ export function MessengerLoginClient() {
         setOtpChannel("call");
         setOtpCode("");
         setOtpToken(undefined);
+        setOtpPollToken("");
         if (res.selfRegistration) {
           setStep("name");
         } else {
@@ -205,6 +207,7 @@ export function MessengerLoginClient() {
       setOtpPurpose(purpose);
       setOtpChannel(channel);
       setCallTo(res.callTo ?? "");
+      setOtpPollToken(channel === "call" ? (res.pollToken ?? "") : "");
       setOtpLive(channel === "call");
       setResendAfterSec(res.resendAfterSec ?? OTP_RESEND_COOLDOWN_SEC);
       return true;
@@ -242,6 +245,7 @@ export function MessengerLoginClient() {
     setDisplayName(name);
     setOtpPurpose("register");
     setOtpChannel("call");
+    setOtpPollToken("");
     setStep("otp");
     void requestOtp(phone, "register");
   }
@@ -360,6 +364,7 @@ export function MessengerLoginClient() {
     setOtpPurpose("register");
     setOtpChannel("call");
     setCallTo("");
+    setOtpPollToken("");
     setOtpLive(false);
     setDisplayName("");
     setSelfRegistration(false);
@@ -375,12 +380,12 @@ export function MessengerLoginClient() {
   }
 
   useEffect(() => {
-    if (step !== "otp" || otpChannel !== "call" || !otpLive || !phone) return;
+    if (step !== "otp" || otpChannel !== "call" || !otpLive || !phone || !otpPollToken) return;
     let cancelled = false;
 
     const tick = async () => {
       try {
-        const res = await pollMessengerOtp(phone);
+        const res = await pollMessengerOtp(phone, otpPollToken);
         if (cancelled) return;
         if (res.callTo) setCallTo(res.callTo);
         if (res.pending) setError(null);
@@ -391,11 +396,13 @@ export function MessengerLoginClient() {
           setPin("");
           setConfirmPin("");
           setOtpLive(false);
+          setOtpPollToken("");
           setStep("setPin");
           return;
         }
         if (!res.pending) {
           setOtpLive(false);
+          setOtpPollToken("");
           setError(res.error ?? "Не удалось подтвердить звонок");
         }
       } catch {
@@ -409,7 +416,7 @@ export function MessengerLoginClient() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [step, otpChannel, otpLive, phone, otpPurpose]);
+  }, [step, otpChannel, otpLive, phone, otpPurpose, otpPollToken]);
 
   useEffect(() => {
     if (resendAfterSec <= 0) return;
