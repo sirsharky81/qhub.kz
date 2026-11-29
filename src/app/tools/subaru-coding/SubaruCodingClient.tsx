@@ -43,6 +43,10 @@ import {
 } from "@/lib/obd/subaru-eyesight-backup";
 import type { SubaruEyesightWriteMode } from "@/lib/obd/subaru-eyesight-variant";
 import {
+  decodeSubaruEyesightDidByte,
+  getEyesightDidSpecList,
+} from "@/lib/obd/subaru-eyesight-did-dictionary";
+import {
   buildSubaruMeterBackup,
   diffBackupVsLiveMeter,
   parseSubaruMeterBackupJson,
@@ -207,7 +211,12 @@ export default function SubaruCodingClient() {
     optionCode: string;
     writeMode: SubaruEyesightWriteMode;
     customWrites?: SubaruEyesightWriteEntry[];
+    /** UI only: one or more picked DIDs. The ECU write still uses custom-35xx. */
+    individualPick?: boolean;
   } | null>(null);
+  const [eyesightDidSearch, setEyesightDidSearch] = useState("");
+  const [eyesightIndividualDraft, setEyesightIndividualDraft] = useState<Record<string, string>>({});
+  const [eyesightSelectedSame, setEyesightSelectedSame] = useState<Record<string, boolean>>({});
 
   const meterCatalogDiff = useMemo(() => {
     if (!meter12Read) return [];
@@ -449,6 +458,72 @@ export default function SubaruCodingClient() {
     };
   }, [eyesightRead]);
 
+  const liveEyesightDidMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!eyesightRead) return map;
+    for (const d of eyesightRead.dids) {
+      const raw = d.hex.trim().toUpperCase();
+      const tok = (raw.split(/\s+/)[0] ?? "").slice(0, 2);
+      map[d.did.toUpperCase()] = /^[0-9A-F]{2}$/.test(tok) ? tok : "--";
+    }
+    return map;
+  }, [eyesightRead]);
+
+  const eyesightDidSpecs = useMemo(() => {
+    if (!eyesightRead || !eyesightReadStats) return [];
+    const model =
+      eyesightRead.match.appliedModel ||
+      meter12Read?.match.actualAppliedModel ||
+      appliedModelInput;
+    return getEyesightDidSpecList({
+      schema: eyesightReadStats.activeSchema,
+      appliedModel: model,
+      liveDidMap: liveEyesightDidMap,
+    });
+  }, [eyesightRead, eyesightReadStats, meter12Read, appliedModelInput, liveEyesightDidMap]);
+
+  const pendingEyesightDidChanges = useMemo(() => {
+    if (!eyesightRead) return [];
+    const changes: {
+      did: string;
+      titleRu: string;
+      oldHex: string;
+      newHex: string;
+      oldDesc: string;
+      newDesc: string;
+    }[] = [];
+    for (const spec of eyesightDidSpecs) {
+      const did = spec.meta.did;
+      const liveHex = liveEyesightDidMap[did];
+      if (!liveHex || liveHex === "--") continue;
+      const draftHex = eyesightIndividualDraft[did];
+      const hasDraft = Boolean(draftHex && /^[0-9A-F]{2}$/.test(draftHex) && draftHex !== liveHex);
+      const isSameSelected = Boolean(eyesightSelectedSame[did]) && !hasDraft;
+      if (!hasDraft && !isSameSelected) continue;
+      const targetHex = hasDraft ? draftHex! : liveHex;
+      changes.push({
+        did,
+        titleRu: spec.meta.titleRu,
+        oldHex: liveHex,
+        newHex: targetHex,
+        oldDesc: decodeSubaruEyesightDidByte(did, liveHex),
+        newDesc: decodeSubaruEyesightDidByte(did, targetHex),
+      });
+    }
+    return changes;
+  }, [
+    eyesightRead,
+    eyesightDidSpecs,
+    liveEyesightDidMap,
+    eyesightIndividualDraft,
+    eyesightSelectedSame,
+  ]);
+
+  useEffect(() => {
+    setEyesightIndividualDraft({});
+    setEyesightSelectedSame({});
+  }, [eyesightRead]);
+
   const closestEyesightCatalogRow = useMemo(() => {
     if (!eyesightCatalogDiff.length) return null;
     if (!eyesightReadStats || eyesightReadStats.activePresent === 0) return null;
@@ -483,7 +558,11 @@ export default function SubaruCodingClient() {
   const modalPlannedEyesightPreview = useMemo(() => {
     if (!eyesightWritePending) return [];
     if (eyesightWritePending.writeMode === "custom-35xx") {
-      return (eyesightWritePending.customWrites ?? []).map((w) => `${w.did}=${w.byteHex}`);
+      return (eyesightWritePending.customWrites ?? []).map((w) =>
+        eyesightWritePending.individualPick
+          ? `${w.did}=${w.byteHex} (${decodeSubaruEyesightDidByte(w.did, w.byteHex)})`
+          : `${w.did}=${w.byteHex}`,
+      );
     }
     const schema =
       getSsm4YywSchemaForModel(eyesightWritePending.appliedModel) ??
@@ -894,6 +973,7 @@ export default function SubaruCodingClient() {
       rawOption: string,
       mode: SubaruEyesightWriteMode = eyesightWriteMode,
       customWrites?: SubaruEyesightWriteEntry[],
+      individualPick = false,
     ) => {
       if (!ready || busy) return;
       const cleanModel =
@@ -905,6 +985,7 @@ export default function SubaruCodingClient() {
         optionCode: cleanOpt,
         writeMode: mode,
         customWrites,
+        individualPick,
       });
     },
     [ready, busy, eyesightWriteMode],
@@ -1990,6 +2071,255 @@ export default function SubaruCodingClient() {
                 </details>
               )}
             </div>
+          )}
+
+          {eyesightRead && eyesightReadStats && eyesightReadStats.activePresent > 0 && (
+            <details
+              open
+              className="rounded-xl border border-violet-300 bg-violet-50/40 p-3 sm:p-4 overflow-hidden group"
+            >
+              <summary className="cursor-pointer list-none flex items-center justify-between gap-2 text-xs font-bold text-violet-950">
+                <span>
+                  3.5. Выборочная запись отдельных DID EyeSight ({eyesightRead.txHex})
+                </span>
+                <span className="shrink-0 text-[10px] font-semibold text-violet-800 group-open:hidden">
+                  Открыть ▾
+                </span>
+                <span className="shrink-0 text-[10px] font-semibold text-violet-800 hidden group-open:inline">
+                  Свернуть ▴
+                </span>
+              </summary>
+              <div className="mt-3 space-y-3">
+                <p className="text-[11px] text-violet-950 leading-relaxed">
+                  Считанные DID {eyesightReadStats.didRangeLabel} и их фактические байты. Нажмите «Факт», чтобы
+                  записать этот DID как есть, или выберите другое значение из справочника Y-Yw для{" "}
+                  <span className="font-mono font-semibold">
+                    {eyesightRead.match.appliedModel ||
+                      meter12Read?.match.actualAppliedModel ||
+                      appliedModelInput ||
+                      "модели"}
+                  </span>
+                  . В блок уходит только выбранный DID, тем же путём, что восстановление из бэкапа.
+                </p>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={eyesightDidSearch}
+                    onChange={(e) => setEyesightDidSearch(e.target.value)}
+                    placeholder="Поиск по DID (3502), рынок, КПП…"
+                    className="w-full sm:flex-1 min-w-0 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
+                  />
+                  {(Object.keys(eyesightIndividualDraft).length > 0 ||
+                    Object.keys(eyesightSelectedSame).length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEyesightIndividualDraft({});
+                        setEyesightSelectedSame({});
+                      }}
+                      className="rounded-lg border border-gray-300 bg-white hover:bg-gray-100 px-2.5 py-1 text-[11px] font-semibold text-gray-700"
+                    >
+                      Сбросить выбор
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 max-h-[540px] overflow-y-auto pr-0.5">
+                  {eyesightDidSpecs
+                    .filter((spec) => {
+                      const q = eyesightDidSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const did = spec.meta.did;
+                      return (
+                        did.toLowerCase().includes(q) ||
+                        spec.meta.titleRu.toLowerCase().includes(q) ||
+                        spec.meta.descriptionRu.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((spec) => {
+                      const did = spec.meta.did;
+                      const liveHex = liveEyesightDidMap[did];
+                      const isLiveAbsent = liveHex === "--" || !liveHex;
+                      const hasLiveByte = Boolean(liveHex && /^[0-9A-F]{2}$/.test(liveHex));
+                      const draftHex = eyesightIndividualDraft[did];
+                      const effectiveHex = draftHex ?? (hasLiveByte ? liveHex! : "");
+                      const isModified = Boolean(
+                        hasLiveByte &&
+                          draftHex &&
+                          /^[0-9A-F]{2}$/.test(draftHex) &&
+                          draftHex !== liveHex,
+                      );
+                      const isSameSelected = Boolean(
+                        hasLiveByte && !isModified && eyesightSelectedSame[did],
+                      );
+                      const knownValues = spec.options.map((v) => v.hex);
+                      const valueNotInList = Boolean(effectiveHex && !knownValues.includes(effectiveHex));
+                      return (
+                        <div
+                          key={did}
+                          className={`rounded-xl border p-3 space-y-2 min-w-0 ${
+                            isModified
+                              ? "border-amber-400 bg-amber-50/90"
+                              : isSameSelected
+                                ? "border-violet-500 bg-violet-50/80"
+                                : isLiveAbsent
+                                  ? "border-gray-200 bg-gray-50/70 text-gray-500"
+                                  : "border-violet-200 bg-white"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 min-w-0">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded bg-violet-900 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                                  {did}
+                                </span>
+                                <span className="text-xs font-bold text-gray-900 break-words">
+                                  {spec.meta.titleRu}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-gray-500 leading-snug">
+                                {spec.meta.descriptionRu}
+                              </p>
+                            </div>
+                            <div className="shrink-0">
+                              {isLiveAbsent ? (
+                                <span className="rounded bg-gray-200 px-1.5 py-0.5 font-mono text-[10px] text-gray-600">
+                                  -- нет
+                                </span>
+                              ) : isModified ? (
+                                <span className="rounded bg-amber-300 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-950">
+                                  {liveHex} → {draftHex}
+                                </span>
+                              ) : hasLiveByte ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEyesightSelectedSame((prev) => {
+                                      const next = { ...prev };
+                                      if (next[did]) delete next[did];
+                                      else next[did] = true;
+                                      return next;
+                                    })
+                                  }
+                                  title="Выбрать DID для записи фактически считанного значения"
+                                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                    isSameSelected
+                                      ? "bg-violet-700 text-white ring-1 ring-violet-800"
+                                      : "bg-emerald-100 text-emerald-900 hover:bg-emerald-200"
+                                  }`}
+                                >
+                                  <span>{isSameSelected ? "✓" : "○"}</span>
+                                  <span>Факт: {liveHex}</span>
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          {isLiveAbsent ? (
+                            <div className="rounded-lg bg-gray-100 px-2.5 py-1.5 text-[11px] text-gray-500">
+                              Блок не отдал этот DID
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <select
+                                value={effectiveHex}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEyesightIndividualDraft((prev) => {
+                                    const next = { ...prev };
+                                    if (!val || (hasLiveByte && val === liveHex)) delete next[did];
+                                    else next[did] = val;
+                                    return next;
+                                  });
+                                  if (val && val !== liveHex) {
+                                    setEyesightSelectedSame((prev) => {
+                                      if (!prev[did]) return prev;
+                                      const next = { ...prev };
+                                      delete next[did];
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                className="w-full min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
+                              >
+                                {!effectiveHex && <option value="">— нет вариантов —</option>}
+                                {valueNotInList && effectiveHex && (
+                                  <option value={effectiveHex}>
+                                    {effectiveHex} — {decodeSubaruEyesightDidByte(did, effectiveHex)} (факт)
+                                  </option>
+                                )}
+                                {spec.options.map((v) => (
+                                  <option key={v.hex} value={v.hex}>
+                                    {v.hex} — {v.labelRu}
+                                    {hasLiveByte && v.hex === liveHex ? " (факт)" : ""}
+                                  </option>
+                                ))}
+                              </select>
+                              {isModified && (
+                                <button
+                                  type="button"
+                                  title="Вернуть фактическое значение"
+                                  onClick={() =>
+                                    setEyesightIndividualDraft((prev) => {
+                                      const next = { ...prev };
+                                      delete next[did];
+                                      return next;
+                                    })
+                                  }
+                                  className="shrink-0 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 px-2 py-1.5 text-[11px] font-semibold text-amber-900"
+                                >
+                                  ↩
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-violet-200/80">
+                  <div className="text-[11px] text-violet-950">
+                    {pendingEyesightDidChanges.length === 0 ? (
+                      <span>
+                        В списке подставлены фактические значения. Выберите «Факт: XX» или другое значение из справочника.
+                      </span>
+                    ) : (
+                      <span className="font-semibold">
+                        К записи ({pendingEyesightDidChanges.length}):{" "}
+                        <span className="font-mono">
+                          {pendingEyesightDidChanges
+                            .map((c) =>
+                              c.oldHex === c.newHex
+                                ? `${c.did}: ${c.newHex} (факт)`
+                                : `${c.did}: ${c.oldHex}→${c.newHex}`,
+                            )
+                            .join(", ")}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!ready || busy || pendingEyesightDidChanges.length === 0}
+                    onClick={() =>
+                      openEyesightWriteModal(
+                        eyesightRead.match.appliedModel ||
+                          meter12Read?.match.actualAppliedModel ||
+                          appliedModelInput,
+                        eyesightRead.match.optionCode || optionCodeInput,
+                        "custom-35xx",
+                        pendingEyesightDidChanges.map((c) => ({
+                          did: c.did,
+                          byteHex: c.newHex,
+                        })),
+                        true,
+                      )
+                    }
+                    className="w-full sm:w-auto shrink-0 rounded-xl bg-violet-800 hover:bg-violet-900 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-40"
+                  >
+                    Записать выбранные DID ({pendingEyesightDidChanges.length})
+                  </button>
+                </div>
+              </div>
+            </details>
           )}
 
           {/* EyeSight Backup Save-As & Restore + ADA-031 Sync — shown after reading EyeSight (or backup / manual) */}
@@ -3259,7 +3589,9 @@ export default function SubaruCodingClient() {
             >
               <div className="rounded-lg bg-violet-900 px-3 py-1.5 text-xs font-bold text-white flex items-center justify-between gap-2">
                 <span>
-                  {eyesightWritePending.writeMode === "custom-35xx"
+                  {eyesightWritePending.individualPick
+                    ? `Точечная запись DID EyeSight (${eyesightWritePending.customWrites?.length ?? 0})`
+                    : eyesightWritePending.writeMode === "custom-35xx"
                     ? "Восстановление оригинала EyeSight из бэкапа"
                     : eyesightWritePending.writeMode === "region-only"
                       ? `EyeSight — запись только региона (DID ${modalEyesightInputGuide?.destinationDid ?? "3502"})`
@@ -3357,18 +3689,21 @@ export default function SubaruCodingClient() {
                 <button
                   type="button"
                   disabled={
-                    eyesightWritePending.appliedModel.trim().length !== 7 ||
-                    eyesightWritePending.optionCode.trim().length <
-                      (modalEyesightInputGuide?.expectedOptionLength ?? 4) ||
                     modalPlannedEyesightPreview.length === 0 ||
-                    (eyesightWritePending.writeMode !== "custom-35xx" &&
-                      modalEyesightSupport != null &&
-                      !modalEyesightSupport.allowObdWrite)
+                    (!eyesightWritePending.individualPick &&
+                      (eyesightWritePending.appliedModel.trim().length !== 7 ||
+                        eyesightWritePending.optionCode.trim().length <
+                          (modalEyesightInputGuide?.expectedOptionLength ?? 4) ||
+                        (eyesightWritePending.writeMode !== "custom-35xx" &&
+                          modalEyesightSupport != null &&
+                          !modalEyesightSupport.allowObdWrite)))
                   }
                   onClick={() => void executeEyesightVariantWrite()}
                   className="rounded-xl bg-violet-900 hover:bg-violet-800 px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
                 >
-                  {eyesightWritePending.writeMode === "custom-35xx"
+                  {eyesightWritePending.individualPick
+                    ? `OK — записать ${eyesightWritePending.customWrites?.length ?? 0} DID`
+                    : eyesightWritePending.writeMode === "custom-35xx"
                     ? "OK — восстановить EyeSight"
                     : "OK — загрузить в EyeSight"}
                 </button>
