@@ -741,7 +741,7 @@ export function SubaruManualClient() {
         <QHubBrandLink />
         <div className="min-w-0">
           <div className="truncate text-sm font-semibold">Мануал Outback 2024</div>
-          <div className="truncate text-[11px] text-gray-500">4S4BTGUD1R3270223 · repair + wiring</div>
+          <div className="truncate text-[11px] text-gray-500">repair + wiring</div>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <button
