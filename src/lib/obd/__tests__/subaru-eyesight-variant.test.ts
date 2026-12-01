@@ -519,6 +519,31 @@ describe("subaru-eyesight-variant (ADA-031 / ADA-032)", () => {
     expect(res.steps.some((s) => s.includes("без разбора"))).toBe(true);
   });
 
+  it("blocks EyeSight writes when live schema disagrees with prepared DID namespace", async () => {
+    const elmFull = scriptedElm({});
+    const fullRes = await writeSubaruEyesightVariantByApplied(elmFull, "BTAEYR8", "C0QF", undefined, {
+      writeMode: "full-yyw",
+      detectedSchema: "309x",
+    });
+
+    expect(fullRes.success).toBe(false);
+    expect(fullRes.writtenCount).toBe(0);
+    expect(fullRes.steps.at(-1)).toContain("live EyeSight использует схему 309x");
+    expect(elmFull.sent).toHaveLength(0);
+
+    const elmCustom = scriptedElm({});
+    const customRes = await writeSubaruEyesightVariantByApplied(elmCustom, "BTAEYR8", "C0QF", undefined, {
+      writeMode: "custom-35xx",
+      customWrites: [{ did: "3502", byteHex: "30" }],
+      detectedSchema: "309x",
+    });
+
+    expect(customRes.success).toBe(false);
+    expect(customRes.writtenCount).toBe(0);
+    expect(customRes.steps.at(-1)).toContain("live EyeSight использует схему 309x");
+    expect(elmCustom.sent).toHaveLength(0);
+  });
+
   it("keeps 763 open without 10 01 after 31 01 02 00 when 10 01 re-enables the CGW 27-filter, then closes 763 at the end", async () => {
     const seedCgw = Array.from({ length: 16 }, (_, i) => i + 0x10);
     const cgwDef = SUBARU_SGP_AES128_KEYS.find((k) => k.id === "12265_0251_3")!;

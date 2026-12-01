@@ -1189,6 +1189,29 @@ export async function writeSubaruEyesightVariantByApplied(
     );
   }
 
+  const liveSchema = options?.detectedSchema;
+  if (liveSchema && liveSchema !== activeSchema) {
+    const liveRange = liveSchema === "309x" ? "3091..309D" : "3501..3510";
+    const writeRange = activeSchema === "309x" ? "3091..309D" : "3501..3510";
+    return {
+      success: false,
+      writeMode,
+      steps: [
+        ...steps,
+        `Запись остановлена: live EyeSight использует схему ${liveSchema} (${liveRange}), а подготовленные DID относятся к ${activeSchema} (${writeRange}). Сначала заново считайте EyeSight и выберите значения из той же схемы.`,
+      ],
+      appliedModel: app,
+      optionCode: opt,
+      writtenCount: 0,
+      targetCount: writeTargets.length,
+      verifiedCount: 0,
+      mismatchedDids: [],
+      afterDidMap: {},
+      securityAccessRequired: false,
+      cgwFilterRemoved: false,
+    };
+  }
+
   let cgwFilterRemoved = false;
   try {
     const cgw = await unlockSubaruCgwFilterRemove(elm, steps);
