@@ -17,6 +17,9 @@
 /.next/
 /out/
 
+# Local generated indexes (Subaru repair manual PDF stays outside the repo)
+/.data/
+
 # production
 /build
 

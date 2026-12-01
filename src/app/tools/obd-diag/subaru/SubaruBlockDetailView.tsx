@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import type { ModuleDtcReport, ObdBleSession } from "@/lib/obd/obd-session";
 import {
@@ -37,6 +38,7 @@ interface Props {
   onScanSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
   onClearSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
   onBackToList: () => void;
+  vin?: string | null;
 }
 
 const TAB_LABELS: Record<SubaruFunctionTabId, string> = {
@@ -68,6 +70,7 @@ export function SubaruBlockDetailView({
   onScanSingle,
   onClearSingle,
   onBackToList,
+  vin,
 }: Props) {
   const profile = useMemo(() => getSubaruBlockProfile(system), [system]);
   const [activeTab, setActiveTab] = useState<SubaruFunctionTabId>("dtc");
@@ -759,6 +762,7 @@ export function SubaruBlockDetailView({
                       <span className="font-mono text-sm font-bold text-gray-900">
                         {dtc.code}
                       </span>
+                      <ManualDtcLink code={dtc.code} module={system.abbr} vin={vin} />
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                           sev === "current"

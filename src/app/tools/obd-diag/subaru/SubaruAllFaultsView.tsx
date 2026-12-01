@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import type { ModuleDtcReport } from "@/lib/obd/obd-session";
 import {
@@ -28,6 +29,7 @@ interface Props {
   onClearAllSafe: () => void;
   onOpenBlock: (systemId: string) => void;
   onExportCsv: () => void;
+  vin?: string | null;
 }
 
 const STATUS_BADGE: Record<
@@ -70,6 +72,7 @@ export function SubaruAllFaultsView({
   onClearAllSafe,
   onOpenBlock,
   onExportCsv,
+  vin,
 }: Props) {
   const [filter, setFilter] = useState<SubaruFaultFilter>("all");
   const [confirmClearTx, setConfirmClearTx] = useState<{
@@ -442,6 +445,7 @@ export function SubaruAllFaultsView({
                           <span className="font-mono text-sm font-bold text-gray-900">
                             {dtc.code}
                           </span>
+                          <ManualDtcLink code={dtc.code} module={target.abbr} vin={vin} />
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                               sev === "current"

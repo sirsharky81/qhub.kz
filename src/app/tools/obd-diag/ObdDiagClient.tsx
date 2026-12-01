@@ -18,6 +18,7 @@ import {
 } from "@/lib/obd/obd2";
 import { formatObdEnvironmentLines, probeObdEnvironment } from "@/lib/obd/obd-environment";
 import { obdTransportHint, useObdTransportKind } from "@/lib/obd/use-obd-transport";
+import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import { useObdScroll } from "./ObdScrollContext";
 import CanUdsPanel from "./CanUdsPanel";
@@ -520,7 +521,13 @@ export default function ObdDiagClient({
                   </ActionButton>
                 </div>
 
-                {dtcChecked ? <DtcList title={dtcKind} dtcs={dtcs} /> : null}
+                {dtcChecked ? (
+                  <DtcList
+                    title={dtcKind}
+                    dtcs={dtcs}
+                    manual={isMitsuMode ? null : { vin: identity?.vin }}
+                  />
+                ) : null}
                 {readiness ? <ReadinessList report={readiness} /> : null}
                 {freeze ? <FreezeList report={freeze} /> : null}
               </div>
@@ -666,7 +673,15 @@ function TabButton({
   );
 }
 
-function DtcList({ title, dtcs }: { title: string; dtcs: ObdDtc[] }) {
+function DtcList({
+  title,
+  dtcs,
+  manual,
+}: {
+  title: string;
+  dtcs: ObdDtc[];
+  manual?: { vin?: string | null } | null;
+}) {
   return (
     <div className="mt-2 rounded-xl border border-gray-200 bg-white p-3">
       <h2 className="text-xs font-medium text-gray-500">{title}</h2>
@@ -676,7 +691,10 @@ function DtcList({ title, dtcs }: { title: string; dtcs: ObdDtc[] }) {
         <ul className="mt-2 space-y-1.5 text-sm">
           {dtcs.map((d) => (
             <li key={d.code} className="rounded-lg bg-gray-50 px-3 py-2">
-              <div className="font-mono font-semibold text-amber-800">{d.code}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-semibold text-amber-800">{d.code}</span>
+                {manual ? <ManualDtcLink code={d.code} module="EGI" vin={manual.vin} /> : null}
+              </div>
               <div className="mt-0.5 text-xs text-gray-700">{d.description}</div>
               <div className="mt-1 text-[11px] leading-snug text-gray-500">{remedyForDtcCode(d.code)}</div>
             </li>

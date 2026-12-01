@@ -268,6 +268,21 @@ export const apps: App[] = [
     sortOrder: 3,
   },
   {
+    id: "subaru-manual",
+    title: "Subaru Repair Manual",
+    description:
+      "Мануал Outback 2024: оглавление, схемы проводки и процедуры по кодам DTC.",
+    longDescription:
+      "Отдельный просмотр repair manual и wiring diagrams Outback 2024. Закладки PDF и ссылки Ref. to открывают нужный раздел. Из Subaru Diagnostics каждый найденный код ведёт в процедуру мануала.",
+    href: "/tools/subaru-manual",
+    tags: ["tools", "documents"],
+    icon: "📘",
+    color: "from-slate-500/10 to-blue-600/5",
+    author: "QHub",
+    authorType: "qhub",
+    sortOrder: 4,
+  },
+  {
     id: "subaru-coding",
     title: "Subaru Coding & Immobilizer",
     description:

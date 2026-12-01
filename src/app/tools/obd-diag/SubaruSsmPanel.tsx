@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { manualHref } from "@/lib/subaru-manual/links";
 import type { ModuleDtcReport, ObdBleSession } from "@/lib/obd/obd-session";
 import {
   SSM4_FULL_SYSTEMS,
@@ -507,6 +509,12 @@ export function SubaruSsmPanel({
               {vinDecoded.plantCountry}
             </span>
           )}
+          <Link
+            href={manualHref({ vin })}
+            className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-semibold text-blue-800"
+          >
+            Мануал
+          </Link>
         </div>
 
         {statusMsg && <p className="text-xs text-emerald-800">{statusMsg}</p>}
@@ -560,6 +568,7 @@ export function SubaruSsmPanel({
           onClearAllSafe={() => void handleClearAllSafe()}
           onOpenBlock={openBlockFromFaults}
           onExportCsv={handleExportCsv}
+          vin={vin}
         />
       )}
 
@@ -582,6 +591,7 @@ export function SubaruSsmPanel({
               void handleClearSingle(tx, rx, title, nTaHex)
             }
             onBackToList={() => setSelectedSystemId(null)}
+            vin={vin}
           />
         ) : (
           <SubaruBlockListView

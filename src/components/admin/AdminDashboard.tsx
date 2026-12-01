@@ -13,6 +13,7 @@ import { MessengerPushDiagnosticsSection } from "@/components/admin/MessengerPus
 import { KzMapsModerationSection } from "@/components/admin/KzMapsModerationSection";
 import { EtacsAdminSection } from "@/components/admin/EtacsAdminSection";
 import { SubaruCodingWhitelistSection } from "@/components/admin/SubaruCodingWhitelistSection";
+import { SubaruManualWhitelistSection } from "@/components/admin/SubaruManualWhitelistSection";
 
 interface AdminAppRow {
   id: string;
@@ -33,7 +34,7 @@ export function AdminDashboard() {
   const [newPassword, setNewPassword] = useState("");
   const [pwdLoading, setPwdLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "apps" | "messenger" | "push" | "kzmaps" | "etacs" | "subaru"
+    "apps" | "messenger" | "push" | "kzmaps" | "etacs" | "subaru" | "manual"
   >("apps");
 
   const loadApps = useCallback(async () => {
@@ -115,6 +116,7 @@ export function AdminDashboard() {
             {activeTab === "kzmaps" && "Модерация предложенных мест KZ Maps."}
             {activeTab === "etacs" && "Управление тарифами, промокодами, заявками и разблокированными VIN в ETACS Coding."}
             {activeTab === "subaru" && "Whitelist номеров, которым разрешён вход в Subaru Coding."}
+            {activeTab === "manual" && "Номера, которым открыт ремонт-мануал. Файл целиком не скачивается."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -195,6 +197,15 @@ export function AdminDashboard() {
         >
           Subaru Coding
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("manual")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "manual" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"
+          }`}
+        >
+          Мануал
+        </button>
       </div>
 
       {activeTab === "apps" && (
@@ -252,6 +263,8 @@ export function AdminDashboard() {
       {activeTab === "etacs" && <EtacsAdminSection />}
 
       {activeTab === "subaru" && <SubaruCodingWhitelistSection />}
+
+      {activeTab === "manual" && <SubaruManualWhitelistSection />}
 
       {activeTab === "apps" && (
       <section className="rounded-2xl border border-gray-200 bg-white p-4 space-y-3">

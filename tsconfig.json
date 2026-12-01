@@ -30,5 +30,13 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "android", "ios", "out"]
+  "exclude": [
+    "node_modules",
+    "android",
+    "ios",
+    "out",
+    "src/lib/subaru-manual/build-headers.mts",
+    "src/lib/subaru-manual/build-index.mts",
+    "src/lib/subaru-manual/cli.mts"
+  ]
 }
