@@ -324,6 +324,34 @@ function prepareLinkImage(source: Uint8ClampedArray, width: number, height: numb
   return { buffer: canvas.toBuffer("image/png"), cuts: unique };
 }
 
+/** A wrapped link is two ink clusters on one strip. OCR drops the far end of a full-width strip. */
+function blueClusters(data: Uint8ClampedArray, width: number, height: number): { x: number; w: number }[] {
+  const cols = new Uint8Array(width);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (linkBlue(data, (y * width + x) * 4)) cols[x] = 1;
+    }
+  }
+  const raw: { x: number; w: number }[] = [];
+  let start = -1;
+  let last = -1;
+  for (let x = 0; x < width; x += 1) {
+    if (!cols[x]) continue;
+    if (start < 0 || x - last > 48) {
+      if (start >= 0) raw.push({ x: start, w: last - start + 1 });
+      start = x;
+    }
+    last = x;
+  }
+  if (start >= 0) raw.push({ x: start, w: last - start + 1 });
+  return raw
+    .map((cluster) => {
+      const x = Math.max(0, cluster.x - 8);
+      return { x, w: Math.min(width - x, cluster.w + 16) };
+    })
+    .filter((cluster) => cluster.w >= 12);
+}
+
 function originalX(expandedX: number, cuts: number[]): number {
   let removed = 0;
   for (const cut of cuts) {
@@ -346,11 +374,11 @@ function remember(sections: Map<string, SectionRecord>, record: SectionRecord) {
   if (!prev || record.page < prev.page) sections.set(key, record);
 }
 
-async function ocrRefs(pdf: Pdf, ocr: OcrSession, pageNumber: number) {
+async function ocrRefs(pdf: Pdf, ocr: OcrSession, pageNumber: number, force = false) {
   const { refs } = dataPaths();
   fs.mkdirSync(refs, { recursive: true });
   const target = path.join(refs, `${pageNumber}.json`);
-  if (fs.existsSync(target)) {
+  if (!force && fs.existsSync(target)) {
     try {
       const cached = JSON.parse(fs.readFileSync(target, "utf8")) as { v?: number };
       if (cached.v === 6) return;
@@ -375,7 +403,7 @@ async function ocrRefs(pdf: Pdf, ocr: OcrSession, pageNumber: number) {
   const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const strips = linkStrips(canvas.width, canvas.height, pixels.data);
   if (strips.length === 0) {
-    fs.writeFileSync(target, JSON.stringify({ v: 6, status: "ready", refs: [] }));
+    fs.writeFileSync(target, JSON.stringify({ v: 6, status: "ready", checked: true, refs: [] }));
     return;
   }
   const words: OcrWord[] = [];
@@ -387,16 +415,24 @@ async function ocrRefs(pdf: Pdf, ocr: OcrSession, pageNumber: number) {
     cropCtx.fillRect(0, 0, crop.width, crop.height);
     cropCtx.drawImage(canvas, 0, strip.y, canvas.width, strip.h, 0, pad, canvas.width, strip.h);
     const painted = cropCtx.getImageData(0, 0, crop.width, crop.height);
-    const prepared = prepareLinkImage(painted.data, crop.width, crop.height);
-    const image = path.join(refs, `${pageNumber}-${index}.png`);
-    fs.writeFileSync(image, prepared.buffer);
-    try {
-      const found = await ocr.words(image);
-      for (const word of found) {
-        words.push({ ...word, x: originalX(word.x, prepared.cuts), y: word.y - pad + strip.y });
+    const clusters = blueClusters(painted.data, crop.width, crop.height);
+    for (const [clusterIndex, cluster] of clusters.entries()) {
+      const slice = cropCtx.getImageData(cluster.x, 0, cluster.w, crop.height);
+      const prepared = prepareLinkImage(slice.data, cluster.w, crop.height);
+      const image = path.join(refs, `${pageNumber}-${index}-${clusterIndex}.png`);
+      fs.writeFileSync(image, prepared.buffer);
+      try {
+        const found = await ocr.words(image);
+        for (const word of found) {
+          words.push({
+            ...word,
+            x: originalX(word.x, prepared.cuts) + cluster.x,
+            y: word.y - pad + strip.y,
+          });
+        }
+      } finally {
+        fs.unlinkSync(image);
       }
-    } finally {
-      fs.unlinkSync(image);
     }
   }
   const spots = refHotspots(runsFrom(words, scale, full.height / scale), () => ({ page: 1, title: "ref" }));
@@ -406,6 +442,7 @@ async function ocrRefs(pdf: Pdf, ocr: OcrSession, pageNumber: number) {
     JSON.stringify({
       v: 6,
       status: "ready",
+      checked: true,
       refs: spots.map((spot) => ({ target: spot.target, rects: spot.rects })),
     }),
   );
@@ -620,6 +657,52 @@ async function debugPageRefs(pageNumber: number) {
 const entryArg = process.argv[1]?.replace(/\\/g, "/");
 if (process.argv[2] === "--refs") {
   await debugPageRefs(Number(process.argv[3]));
+} else if (process.argv[2] === "--repair-empty") {
+  const stat = subaruManualPdfStat();
+  if (!stat) throw new Error("PDF не найден");
+  GlobalWorkerOptions.workerSrc = pathToFileURL(
+    path.resolve("node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"),
+  ).href;
+  const transport = new FileRangeTransport(stat.path, stat.bytes);
+  const pdf = (await getDocument({
+    range: transport,
+    disableAutoFetch: true,
+    disableStream: true,
+    rangeChunkSize: 65536,
+  }).promise) as Pdf;
+  const ocr = new OcrSession();
+  holdLock();
+  try {
+    const { refs } = dataPaths();
+    const pages = fs
+      .readdirSync(refs)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => Number(name.slice(0, -5)))
+      .filter((page) => Number.isFinite(page))
+      .sort((a, b) => a - b);
+    let repaired = 0;
+    for (const pageNumber of pages) {
+      const filePath = path.join(refs, `${pageNumber}.json`);
+      let cached: { status?: string; checked?: boolean; refs?: unknown[] } = {};
+      try {
+        cached = JSON.parse(fs.readFileSync(filePath, "utf8")) as typeof cached;
+      } catch {
+        cached = {};
+      }
+      if (cached.checked || cached.status !== "ready" || (cached.refs?.length ?? 0) > 0) continue;
+      try {
+        await ocrRefs(pdf, ocr, pageNumber, true);
+        repaired += 1;
+      } catch (error) {
+        console.error(`refs ${pageNumber} failed`, error instanceof Error ? error.message : error);
+      }
+      if (repaired % 10 === 0) await pdf.cleanup();
+    }
+    console.log(`repair empty done, rechecked ${repaired}`);
+  } finally {
+    ocr.close();
+    transport.abort();
+  }
 } else if (process.argv[2] === "--scan") {
   const stat = subaruManualPdfStat();
   if (!stat) throw new Error("PDF не найден");

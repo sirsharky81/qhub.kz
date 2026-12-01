@@ -78,12 +78,12 @@ export async function GET(request: Request) {
   return new Response(Readable.toWeb(stream) as ReadableStream, {
     status: 206,
     headers: {
-      "Content-Type": "application/pdf",
+      "Content-Type": "application/octet-stream",
       "Accept-Ranges": "bytes",
       "Content-Range": `bytes ${bounds.start}-${bounds.end}/${stat.bytes}`,
       "Content-Length": String(bounds.end - bounds.start + 1),
       "Cache-Control": "private, no-store",
-      "Content-Disposition": "inline",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

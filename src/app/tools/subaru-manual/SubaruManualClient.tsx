@@ -139,6 +139,17 @@ async function collectPageLinks(
   return { links, textLength };
 }
 
+/** Keep Next's history record. Replacing it with null makes the browser Back button open a blank page. */
+function rememberPage(page: number, mode: "push" | "replace") {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get("page") === String(page)) return;
+  url.searchParams.set("page", String(page));
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const state = window.history.state;
+  if (mode === "push") window.history.pushState(state, "", next);
+  else window.history.replaceState(state, "", next);
+}
+
 function boxesFromPdf(viewport: PdfViewport, rects: PdfRect[]): DomBox[] {
   return rects
     .map((rect) => toDom(viewport, rect.x, rect.y, rect.w, rect.h))
@@ -267,7 +278,7 @@ function LinkLayer({ links, onOpen }: { links: PageLink[]; onOpen: (page: number
               target="_blank"
               rel="noreferrer"
               title={link.title}
-              className="absolute rounded-sm bg-blue-500/10 hover:bg-blue-500/25"
+              className="absolute z-10 touch-manipulation rounded-sm bg-blue-500/10 hover:bg-blue-500/25"
               style={rect}
             />
           ) : (
@@ -276,7 +287,7 @@ function LinkLayer({ links, onOpen }: { links: PageLink[]; onOpen: (page: number
               type="button"
               title={link.title}
               onClick={() => link.page && onOpen(link.page)}
-              className="absolute rounded-sm bg-blue-500/10 hover:bg-blue-500/25"
+              className="absolute z-10 touch-manipulation rounded-sm bg-blue-500/10 hover:bg-blue-500/25"
               style={rect}
             />
           ),
@@ -315,7 +326,8 @@ function ManualPageView({
       if (cancelled) return;
       const base = pdfPage.getViewport({ scale: 1 });
       const viewport = pdfPage.getViewport({ scale: width / base.width });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const coarse = window.matchMedia("(pointer: coarse)").matches;
+      const dpr = coarse ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.floor(viewport.width * dpr);
       canvas.height = Math.floor(viewport.height * dpr);
       canvas.style.width = `${viewport.width}px`;
@@ -336,6 +348,8 @@ function ManualPageView({
     return () => {
       cancelled = true;
       renderTask?.cancel();
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [pdf, pageNumber, width]);
 
@@ -386,7 +400,7 @@ function ChapterView({
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [windowRange, setWindowRange] = useState({ from: 0, to: 2 });
-  const pageWidth = Math.max(280, width - 24);
+  const pageWidth = Math.max(280, Math.min(width - 24, 820));
   const stride = Math.round(pageWidth * (841.92 / 595.32)) + 16;
   const count = span.end - span.start + 1;
 
@@ -401,8 +415,9 @@ function ChapterView({
 
   const reveal = useCallback(
     (scroller: HTMLDivElement) => {
-      const first = Math.max(0, Math.floor(scroller.scrollTop / stride) - 1);
-      const visible = Math.ceil(scroller.clientHeight / stride) + 3;
+      const phone = scroller.clientWidth < 800;
+      const first = Math.max(0, Math.floor(scroller.scrollTop / stride) - (phone ? 0 : 1));
+      const visible = Math.ceil(scroller.clientHeight / stride) + (phone ? 1 : 2);
       const from = first;
       const to = Math.min(count - 1, first + visible);
       setWindowRange((current) => (current.from === from && current.to === to ? current : { from, to }));
@@ -427,7 +442,7 @@ function ChapterView({
   return (
     <div
       ref={scrollerRef}
-      className="min-h-0 flex-1 overflow-auto bg-gray-100"
+      className="min-h-0 flex-1 touch-pan-y overflow-auto overscroll-contain bg-gray-100"
       onScroll={(event) => reveal(event.currentTarget)}
     >
       <div className="relative" style={{ height: count * stride }}>
@@ -464,6 +479,8 @@ export function SubaruManualClient() {
   const [nav, setNav] = useState<{ span: PageSpan; page: number; key: number } | null>(null);
   const pdfRef = useRef<PdfDoc | null>(null);
   const jumpedRef = useRef(false);
+  const historyLock = useRef(false);
+  const pageTimer = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -498,7 +515,10 @@ export function SubaruManualClient() {
       const length = Number(head.headers.get("Content-Length"));
       if (!Number.isFinite(length) || length < 1) throw new Error("Не удалось узнать размер мануала");
       const transport = new pdfjs.PDFDataRangeTransport(length, null);
-      transport.requestDataRange = (begin, end) => {
+      let inFlight = 0;
+      const pendingRanges: Array<[number, number]> = [];
+      const pullRange = (begin: number, end: number) => {
+        inFlight += 1;
         void fetch("/api/subaru-manual/pdf", {
           headers: { Range: `bytes=${begin}-${end - 1}` },
           credentials: "same-origin",
@@ -511,12 +531,22 @@ export function SubaruManualClient() {
             if (!cancelled) {
               setViewError(error instanceof Error ? error.message : "Страница главы недоступна");
             }
+          })
+          .finally(() => {
+            inFlight -= 1;
+            const next = pendingRanges.shift();
+            if (next) pullRange(next[0], next[1]);
           });
+      };
+      transport.requestDataRange = (begin, end) => {
+        if (inFlight >= 2) pendingRanges.push([begin, end]);
+        else pullRange(begin, end);
       };
       const loading = pdfjs.getDocument({
         range: transport,
         disableAutoFetch: true,
         disableStream: true,
+        disableFontFace: true,
         rangeChunkSize: 65536,
       });
       task = loading;
@@ -587,24 +617,22 @@ export function SubaruManualClient() {
     [viewIndex],
   );
 
-  const show = useCallback((span: PageSpan, at: number, closeToc = false) => {
+  const show = useCallback((span: PageSpan, at: number, closeToc = false, mode: "push" | "replace" = "replace") => {
     const total = viewIndex?.pageCount ?? at;
     const start = Math.min(Math.max(1, span.start), total);
     const end = Math.min(Math.max(start, span.end), total);
     const page = Math.min(Math.max(start, at), end);
     setNav((current) => ({ span: { start, end, title: span.title }, page, key: (current?.key ?? 0) + 1 }));
     if (closeToc) setTocOpen(false);
-    const url = new URL(window.location.href);
-    url.searchParams.set("page", String(page));
-    window.history.replaceState(null, "", url);
+    if (!historyLock.current) rememberPage(page, mode);
   }, [viewIndex?.pageCount]);
 
-  const openChapter = useCallback((span: PageSpan) => show(span, span.start, true), [show]);
+  const openChapter = useCallback((span: PageSpan) => show(span, span.start, true, "push"), [show]);
 
   const openPlace = useCallback((at: number) => {
     if (!viewIndex) return;
     const place = readingSpan(viewIndex.outline, viewIndex.sections, at, viewIndex.pageCount, viewIndex.dtcs);
-    show(place, at, true);
+    show(place, at, true, "push");
   }, [show, viewIndex]);
 
   const goTo = useCallback((at: number) => {
@@ -619,9 +647,8 @@ export function SubaruManualClient() {
 
   const notePage = useCallback((at: number) => {
     setNav((current) => (current && current.page !== at ? { ...current, page: at } : current));
-    const url = new URL(window.location.href);
-    url.searchParams.set("page", String(at));
-    window.history.replaceState(null, "", url);
+    window.clearTimeout(pageTimer.current);
+    pageTimer.current = window.setTimeout(() => rememberPage(at, "replace"), 400);
   }, []);
 
   useEffect(() => {
@@ -641,6 +668,23 @@ export function SubaruManualClient() {
     }
     jumpedRef.current = true;
   }, [viewIndex, spans, dtcParam, moduleParam, vinParam, searchParams, openPlace, show]);
+
+  useEffect(() => {
+    if (!viewIndex) return;
+    const onPop = () => {
+      const requested = Number(new URL(window.location.href).searchParams.get("page") || "1");
+      const page = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 1;
+      const chapter = spanContaining(spans, page) ?? { start: page, end: page, title: "" };
+      historyLock.current = true;
+      show(chapter, page, false, "replace");
+      historyLock.current = false;
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.clearTimeout(pageTimer.current);
+    };
+  }, [viewIndex, spans, show]);
 
   const page = nav?.page ?? 1;
 
