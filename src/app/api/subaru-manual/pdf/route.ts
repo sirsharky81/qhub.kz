@@ -3,8 +3,8 @@ import { Readable } from "node:stream";
 import { manualAccessDenied, requireSubaruManualAccess } from "@/lib/subaru-manual/guard";
 import { subaruManualPdfStat } from "@/lib/subaru-manual/paths";
 
-/** pdf.js asks for 64 KB pieces. One response never carries the whole manual. */
-const MAX_RANGE_BYTES = 1024 * 1024;
+/** pdf.js asks for small pieces. A response still cannot carry the whole manual. */
+const MAX_RANGE_BYTES = 4 * 1024 * 1024;
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

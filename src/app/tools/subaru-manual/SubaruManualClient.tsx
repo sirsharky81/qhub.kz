@@ -187,6 +187,7 @@ function TocNode({
   pageCount,
   path,
   onOpen,
+  stayCollapsed = false,
 }: {
   node: OutlineNode;
   nextPage: number | null;
@@ -194,16 +195,18 @@ function TocNode({
   pageCount: number;
   path: string;
   onOpen: (span: PageSpan) => void;
+  stayCollapsed?: boolean;
 }) {
   const contains =
     node.page != null && page >= node.page && (nextPage == null || page < nextPage);
-  const [forced, setForced] = useState<boolean | null>(null);
-  const expanded = forced ?? (contains && node.children.length > 0);
+  const [forced, setForced] = useState<boolean | null>(stayCollapsed ? false : null);
+  const expanded = stayCollapsed ? forced === true : (forced ?? (contains && node.children.length > 0));
   const current = node.page === page;
 
   useEffect(() => {
-    if (contains) setForced(null);
-  }, [contains]);
+    if (stayCollapsed || !contains) return;
+    setForced(null);
+  }, [contains, stayCollapsed]);
 
   return (
     <li>
@@ -303,12 +306,14 @@ function ManualPageView({
   width,
   index,
   onOpen,
+  sharp,
 }: {
   pdf: PdfDoc;
   pageNumber: number;
   width: number;
   index: ManualIndex;
   onOpen: (page: number) => void;
+  sharp: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<PdfViewport | null>(null);
@@ -326,8 +331,9 @@ function ManualPageView({
       if (cancelled) return;
       const base = pdfPage.getViewport({ scale: 1 });
       const viewport = pdfPage.getViewport({ scale: width / base.width });
+      const pixels = window.devicePixelRatio || 1;
       const coarse = window.matchMedia("(pointer: coarse)").matches;
-      const dpr = coarse ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = sharp ? Math.min(pixels, 3) : coarse ? 1 : Math.min(pixels, 1.5);
       canvas.width = Math.floor(viewport.width * dpr);
       canvas.height = Math.floor(viewport.height * dpr);
       canvas.style.width = `${viewport.width}px`;
@@ -348,10 +354,8 @@ function ManualPageView({
     return () => {
       cancelled = true;
       renderTask?.cancel();
-      canvas.width = 0;
-      canvas.height = 0;
     };
-  }, [pdf, pageNumber, width]);
+  }, [pdf, pageNumber, sharp, width]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -400,6 +404,7 @@ function ChapterView({
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [windowRange, setWindowRange] = useState({ from: 0, to: 2 });
+  const [reading, setReading] = useState(page);
   const pageWidth = Math.max(280, Math.min(width - 24, 820));
   const stride = Math.round(pageWidth * (841.92 / 595.32)) + 16;
   const count = span.end - span.start + 1;
@@ -428,6 +433,11 @@ function ChapterView({
   );
 
   useEffect(() => {
+    const timer = window.setTimeout(() => setReading(page), 450);
+    return () => window.clearTimeout(timer);
+  }, [page]);
+
+  useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller || width === 0) return;
     scroller.scrollTop = (page - span.start) * stride;
@@ -453,7 +463,14 @@ function ChapterView({
                 className="absolute left-0 right-0 flex justify-center pt-3"
                 style={{ top: (pageNumber - span.start) * stride }}
               >
-                <ManualPageView pdf={pdf} pageNumber={pageNumber} width={pageWidth} index={index} onOpen={onOpen} />
+                <ManualPageView
+                  pdf={pdf}
+                  pageNumber={pageNumber}
+                  width={pageWidth}
+                  index={index}
+                  onOpen={onOpen}
+                  sharp={pageNumber === reading}
+                />
               </div>
             ))
           : null}
@@ -517,20 +534,24 @@ export function SubaruManualClient() {
       const transport = new pdfjs.PDFDataRangeTransport(length, null);
       let inFlight = 0;
       const pendingRanges: Array<[number, number]> = [];
-      const pullRange = (begin: number, end: number) => {
+      const pullRange = (begin: number, end: number, attempt = 0) => {
         inFlight += 1;
         void fetch("/api/subaru-manual/pdf", {
           headers: { Range: `bytes=${begin}-${end - 1}` },
           credentials: "same-origin",
         })
           .then(async (response) => {
-            if (!response.ok) throw new Error("Страница главы недоступна");
+            if (!response.ok) throw new Error("chunk");
             transport.onDataRange(begin, new Uint8Array(await response.arrayBuffer()));
+            if (!cancelled) setViewError(null);
           })
-          .catch((error: unknown) => {
-            if (!cancelled) {
-              setViewError(error instanceof Error ? error.message : "Страница главы недоступна");
+          .catch(() => {
+            if (cancelled) return;
+            if (attempt < 1) {
+              window.setTimeout(() => pullRange(begin, end, attempt + 1), 300);
+              return;
             }
+            if (!pdfRef.current) setViewError("Страница главы недоступна");
           })
           .finally(() => {
             inFlight -= 1;
@@ -557,6 +578,7 @@ export function SubaruManualClient() {
       }
       pdfRef.current = pdf;
       setPdfReady(true);
+      setViewError(null);
     })().catch((error: unknown) => {
       if (!cancelled) setViewError(error instanceof Error ? error.message : "Не удалось открыть PDF");
     });
@@ -793,6 +815,7 @@ export function SubaruManualClient() {
                         pageCount={index.pageCount}
                         path={String(indexInRoot)}
                         onOpen={openChapter}
+                        stayCollapsed={/getting started/i.test(node.title)}
                       />
                     );
                   })}
