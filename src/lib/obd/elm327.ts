@@ -147,6 +147,16 @@ export class Elm327Client {
     }
     if (rxId != null && this.rxHeader !== rxId) {
       const rx = rxId.toString(16).padStart(3, "0").toUpperCase();
+      // vLinker keeps the previous ATCRA until ATAR. A second ATCRA alone is ignored,
+      // so the TCM reply on 7AB/7E9 is dropped after a scan that last listened to another ECU.
+      if (this.rxHeader != null) {
+        try {
+          await this.sendCommand("ATAR");
+        } catch {
+          /* some clones have no receive filter */
+        }
+        this.rxHeader = null;
+      }
       try {
         await this.sendCommand(`ATCRA${rx}`);
         this.rxHeader = rxId;
@@ -212,18 +222,45 @@ export class Elm327Client {
   /**
    * UDS / SSM. Headers off: a 3-nibble CAN id would shift `7F` off the byte grid.
    * Forget the cached header — ATSP can leave the adapter on 7DF while we still think it is 7E0.
+   * OBD live uses ATAT2, so a fast 010C teaches the adapter a few-millisecond timeout and the
+   * slower TCM `22` then comes back as NO DATA. ATAT0 makes ATSTFF the real timeout again.
+   * A 7DF DTC/live pass also leaves the receive mask on 7E8–7EF, which hides 7AB. Pass-all
+   * CF/CM is applied after ATSP because the protocol command restores that functional mask.
    * ATAR drops ATCRA. On a vLinker that filter turns a real reply into NO DATA; ELM already accepts tx+8.
    */
   async useUdsProfile(protocol: "6" | "7"): Promise<void> {
-    await this.runProfile(["ATE0", "ATL0", "ATH0", "ATS0", "ATAL", `ATSP${protocol}`, "ATCAF1", "ATSTFF"]);
+    await this.runProfile([
+      "ATE0",
+      "ATL0",
+      "ATH0",
+      "ATS0",
+      "ATAL",
+      `ATSP${protocol}`,
+      "ATCAF1",
+      "ATAT0",
+      "ATSTFF",
+    ]);
     this.txHeader = null;
     this.fcHeader = null;
+    const zeros = protocol === "6" ? "000" : "00000000";
+    try {
+      await this.sendCommand(`ATCF${zeros}`);
+      await this.sendCommand(`ATCM${zeros}`);
+    } catch {
+      /* some clones have no CAN mask */
+    }
     try {
       await this.sendCommand("ATAR");
     } catch {
       /* some clones have no receive filter */
     }
     this.rxHeader = null;
+    try {
+      await this.sendCommand("ATFCSM0");
+    } catch {
+      /* automatic flow control is the default */
+    }
+    this.fcHeader = null;
   }
 
   async readSupplyVoltage(): Promise<number | null> {

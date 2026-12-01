@@ -277,6 +277,8 @@ export class ObdBleSession {
   private sweep = 0;
   private batching: boolean | null = null;
   private lineMode: "obd" | "monitor" | "uds" = "obd";
+  /** DTC scan and DID sweeps change ATST/ATH without leaving UDS mode. The next request must reload the profile. */
+  private udsProfileStale = false;
   private canProtocol: CanProtocol | null = null;
   private linkLost: (() => void) | null = null;
   private leavePromise: Promise<void> | null = null;
@@ -302,6 +304,7 @@ export class ObdBleSession {
     this.elm = elm;
     this.phase = "vehicle";
     this.lineMode = "obd";
+    this.udsProfileStale = false;
     this.canProtocol = null;
   }
 
@@ -309,6 +312,7 @@ export class ObdBleSession {
     this.elm = null;
     this.phase = "idle";
     this.lineMode = "obd";
+    this.udsProfileStale = false;
     this.canProtocol = null;
   }
 
@@ -785,6 +789,7 @@ export class ObdBleSession {
       } catch {
         /* ignore */
       }
+      this.udsProfileStale = true;
     }
   }
 
@@ -898,6 +903,7 @@ export class ObdBleSession {
       } catch {
         /* ignore */
       }
+      this.udsProfileStale = true;
     }
   }
 
@@ -1113,6 +1119,7 @@ export class ObdBleSession {
       } catch {
         /* ignore */
       }
+      this.udsProfileStale = true;
     }
 
     return {
@@ -1284,6 +1291,7 @@ export class ObdBleSession {
       } catch {
         /* ignore */
       }
+      this.udsProfileStale = true;
     }
 
     const match = extractAppliedModelAndOptionCodeFromDump({
@@ -1397,6 +1405,7 @@ export class ObdBleSession {
       } catch {
         /* ignore */
       }
+      this.udsProfileStale = true;
     }
 
     const match = extractEyesightVariantFromDids(dids, hintAppliedModel);
@@ -2093,6 +2102,9 @@ export class ObdBleSession {
       } catch {
         /* ignore */
       }
+      // ATST64 plus a receive filter aimed at the last ECU would make the next
+      // Data Monitor (7A3/7AB or 7E1/7E9) time out as "блок не ответил".
+      this.udsProfileStale = true;
     }
 
     return out;
@@ -2400,6 +2412,7 @@ export class ObdBleSession {
     this.sweep = 0;
     this.batching = null;
     this.lineMode = "obd";
+    this.udsProfileStale = false;
     this.canProtocol = null;
     this.phase = "idle";
   }
@@ -2412,6 +2425,7 @@ export class ObdBleSession {
     this.elm?.abortMonitor();
     this.phase = "idle";
     this.lineMode = "obd";
+    this.udsProfileStale = false;
     this.canProtocol = null;
     this.link = null;
     this.elm = null;
@@ -2443,10 +2457,11 @@ export class ObdBleSession {
 
   private async ensureUdsProfile(protocol: CanProtocol): Promise<void> {
     if (this.elm!.isMonitoring) await this.elm!.stopMonitor();
-    if (this.lineMode === "uds" && this.canProtocol === protocol) return;
+    if (this.lineMode === "uds" && this.canProtocol === protocol && !this.udsProfileStale) return;
     await this.elm!.useUdsProfile(protocol);
     this.lineMode = "uds";
     this.canProtocol = protocol;
+    this.udsProfileStale = false;
   }
 
   private async restoreLiveLine(): Promise<void> {

@@ -812,11 +812,28 @@ describe("CAN monitor stream", () => {
     await elm.setCanHeader(0x7e0, 0x7e8);
     await elm.useUdsProfile("6");
     expect(link.written).toContain("ATH0");
+    expect(link.written).toContain("ATAT0");
+    expect(link.written).toContain("ATCF000");
+    expect(link.written).toContain("ATCM000");
     expect(link.written).toContain("ATAR");
     const mark = link.written.length;
     await elm.setCanHeader(0x7e0);
     expect(link.written.slice(mark)).toContain("ATSH7E0");
     expect(link.written.slice(mark).some((line) => line.startsWith("ATCRA"))).toBe(false);
+  });
+
+  it("resets ATCRA before listening to another ECU", async () => {
+    const link = new FakeLink();
+    const elm = new Elm327Client(link);
+    await elm.setCanHeader(0x7a3, 0x7ab);
+    const mark = link.written.length;
+    await elm.setCanHeader(0x7e1, 0x7e9);
+    const tail = link.written.slice(mark);
+    const resetAt = tail.indexOf("ATAR");
+    const filterAt = tail.findIndex((line) => line.startsWith("ATCRA"));
+    expect(resetAt).toBeGreaterThanOrEqual(0);
+    expect(filterAt).toBeGreaterThan(resetAt);
+    expect(tail).toContain("ATCRA7E9");
   });
 });
 
@@ -1255,6 +1272,34 @@ describe("sendUds gate", () => {
     expect(ac?.dtcs).toEqual([]);
     expect(es?.dtcs.map((d) => d.code)).toEqual(["B2802"]);
     expect(link.written).not.toContain("07");
+  });
+
+  it("reloads the UDS profile after a DTC scan before the next block request", async () => {
+    const link = new FakeLink();
+    const session = new ObdBleSession();
+    const s = session as unknown as { elm: Elm327Client; phase: string };
+    s.elm = new Elm327Client(link);
+    s.phase = "vehicle";
+
+    await session.scanAllModuleDtcs(
+      "6",
+      undefined,
+      undefined,
+      [{ tx: 0x7e0, rx: 0x7e8, title: "Engine", safetyCritical: false, canSafeClear: true }],
+      "subaru",
+    );
+
+    const mark = link.written.length;
+    await session.sendUds("6", "7A3", "7AB", "22 10 D2", false);
+    const tail = link.written.slice(mark);
+    expect(tail).toContain("ATAT0");
+    expect(tail).toContain("ATCF000");
+    expect(tail).toContain("ATCM000");
+    expect(tail).toContain("ATAR");
+    const headerAt = tail.indexOf("ATSH7A3");
+    const payloadAt = tail.indexOf("2210D2");
+    expect(headerAt).toBeGreaterThanOrEqual(0);
+    expect(payloadAt).toBeGreaterThan(headerAt);
   });
 });
 
