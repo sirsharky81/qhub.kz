@@ -812,14 +812,26 @@ describe("CAN monitor stream", () => {
     await elm.setCanHeader(0x7e0, 0x7e8);
     await elm.useUdsProfile("6");
     expect(link.written).toContain("ATH0");
-    expect(link.written).toContain("ATAT0");
-    expect(link.written).toContain("ATCF000");
-    expect(link.written).toContain("ATCM000");
+    expect(link.written).toContain("ATAT1");
+    expect(link.written).toContain("ATST64");
     expect(link.written).toContain("ATAR");
+    expect(link.written).not.toContain("ATAT0");
+    expect(link.written).not.toContain("ATCM000");
     const mark = link.written.length;
     await elm.setCanHeader(0x7e0);
     expect(link.written.slice(mark)).toContain("ATSH7E0");
     expect(link.written.slice(mark).some((line) => line.startsWith("ATCRA"))).toBe(false);
+  });
+
+  it("keeps ATAR active in live profile without opening ATCM000 broadcast flood", async () => {
+    const link = new FakeLink();
+    const elm = new Elm327Client(link);
+    await elm.useLiveProfile();
+    expect(link.written).toContain("ATAT1");
+    expect(link.written).toContain("ATST32");
+    expect(link.written).toContain("ATAR");
+    expect(link.written).not.toContain("ATCF000");
+    expect(link.written).not.toContain("ATCM000");
   });
 
   it("resets ATCRA before listening to another ECU", async () => {
@@ -1290,14 +1302,15 @@ describe("sendUds gate", () => {
     );
 
     const mark = link.written.length;
-    await session.sendUds("6", "7A3", "7AB", "22 10 D2", false);
+    await session.sendUds("6", "7A3", "7AB", "22 10 D2", false, null, { singleFrame: true });
     const tail = link.written.slice(mark);
-    expect(tail).toContain("ATAT0");
-    expect(tail).toContain("ATCF000");
-    expect(tail).toContain("ATCM000");
+    expect(tail).toContain("ATAT1");
+    expect(tail).toContain("ATST64");
     expect(tail).toContain("ATAR");
+    expect(tail).not.toContain("ATAT0");
+    expect(tail).not.toContain("ATCM000");
     const headerAt = tail.indexOf("ATSH7A3");
-    const payloadAt = tail.indexOf("2210D2");
+    const payloadAt = tail.indexOf("2210D2 1");
     expect(headerAt).toBeGreaterThanOrEqual(0);
     expect(payloadAt).toBeGreaterThan(headerAt);
   });

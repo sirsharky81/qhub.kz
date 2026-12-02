@@ -11,11 +11,13 @@ export interface LivePidDefinition {
   pid: string;
   label: string;
   unit: string;
-  /** Data bytes after the PID id in a mode 01 response. */
+  /** Minimum data bytes after the PID id in a mode 01 response. */
   bytes: number;
   digits: number;
-  /** Fast gauges are read every pass. Slow ones every fourth pass. */
+  /** Fast gauges are read every pass. Slow ones every fourth pass (or every pass when pinned ★). */
   pace: "fast" | "slow";
+  /** True for variable-length SAE J1979 sensor-mask PIDs that must not be bundled with other PIDs. */
+  solo?: boolean;
   decode: (bytes: number[]) => number | null;
 }
 
@@ -48,8 +50,9 @@ function gauge(
   digits: number,
   pace: "fast" | "slow",
   decode: (b: number[]) => number | null,
+  solo?: boolean,
 ): LivePidDefinition {
-  return { pid, label, unit, bytes, digits, pace, decode };
+  return solo ? { pid, label, unit, bytes, digits, pace, solo, decode } : { pid, label, unit, bytes, digits, pace, decode };
 }
 
 export const BOOST_DERIVED_PID: LivePidDefinition = gauge(
@@ -76,11 +79,11 @@ export const LIVE_PIDS: LivePidDefinition[] = [
   gauge("0111", "Дроссель", "%", 1, 0, "fast", percentOf255),
   gauge("0145", "Дроссель относит.", "%", 1, 0, "slow", percentOf255),
   gauge("0149", "Педаль газа", "%", 1, 0, "fast", percentOf255),
-  gauge("014A", "Педаль газа D", "%", 1, 0, "fast", percentOf255),
-  gauge("014C", "Команда на дроссель", "%", 1, 0, "fast", percentOf255),
-  gauge("015A", "Педаль газа относит.", "%", 1, 0, "fast", percentOf255),
-  gauge("0161", "Момент (запрос)", "%", 1, 0, "fast", (b) => (b.length >= 1 ? b[0]! - 125 : null)),
-  gauge("0162", "Момент (факт)", "%", 1, 0, "fast", (b) => (b.length >= 1 ? b[0]! - 125 : null)),
+  gauge("014A", "Педаль газа D", "%", 1, 0, "slow", percentOf255),
+  gauge("014C", "Команда на дроссель", "%", 1, 0, "slow", percentOf255),
+  gauge("015A", "Педаль газа относит.", "%", 1, 0, "slow", percentOf255),
+  gauge("0161", "Момент (запрос)", "%", 1, 0, "slow", (b) => (b.length >= 1 ? b[0]! - 125 : null)),
+  gauge("0162", "Момент (факт)", "%", 1, 0, "slow", (b) => (b.length >= 1 ? b[0]! - 125 : null)),
   gauge("0163", "Момент (трение)", "%", 1, 0, "slow", (b) => (b.length >= 1 ? b[0]! - 125 : null)),
   gauge("0105", "Темп. ОЖ", "°C", 1, 0, "slow", tempOffset40),
   gauge("010F", "Темп. всасывания", "°C", 1, 0, "slow", tempOffset40),
@@ -98,7 +101,7 @@ export const LIVE_PIDS: LivePidDefinition[] = [
     return value == null ? null : value / 100;
   }),
   gauge("010B", "Давление во впуске (MAP)", "кПа", 1, 0, "fast", (b) => (b.length >= 1 ? b[0]! : null)),
-  gauge("0187", "Давление во впуске (MAP турбо)", "кПа", 5, 1, "fast", (b) => {
+  gauge("0187", "Давление во впуске (MAP турбо)", "кПа", 3, 1, "fast", (b) => {
     // SAE J1979 PID 87: [supportMask, A1, A2, B1, B2], kPa = (256*A1 + A2) * 0.03125
     if (b.length >= 3 && (b[0]! & 0x01) !== 0) {
       return ((b[1]! * 256 + b[2]!) * 10) / 320;
@@ -108,36 +111,36 @@ export const LIVE_PIDS: LivePidDefinition[] = [
     }
     if (b.length >= 3) return ((b[1]! * 256 + b[2]!) * 10) / 320;
     return null;
-  }),
-  gauge("0170", "Управление наддувом / Wastegate", "%", 1, 0, "fast", (b) => {
+  }, true),
+  gauge("0170", "Управление наддувом / Wastegate", "%", 2, 0, "slow", (b) => {
     // SAE J1979 PID 70: [supportMask, cmdA(2), actA(2), cmdB(2), actB(2)] or kPa = (256*A + B)*0.03125
     if (b.length >= 5) return ((b[3]! * 256 + b[4]!) * 10) / 320;
     if (b.length >= 3) return ((b[1]! * 256 + b[2]!) * 10) / 320;
     if (b.length >= 2) return (b[1]! * 100) / 255;
     return null;
-  }),
-  gauge("016F", "Давление на входе турбины", "кПа", 1, 0, "fast", (b) => {
+  }, true),
+  gauge("016F", "Давление на входе турбины", "кПа", 1, 0, "slow", (b) => {
     if (b.length >= 2) return b[1]!;
     if (b.length >= 1) return b[0]!;
     return null;
-  }),
-  gauge("0174", "Обороты турбины (RPM)", "об/мин", 2, 0, "fast", (b) => {
+  }, true),
+  gauge("0174", "Обороты турбины (RPM)", "об/мин", 2, 0, "slow", (b) => {
     if (b.length >= 3) return (b[1]! * 256 + b[2]!) * 10;
     const v = word(b);
     return v == null ? null : v * 10;
-  }),
+  }, true),
   gauge("0175", "Темп. турбины A", "°C", 2, 0, "slow", (b) => {
     if (b.length >= 3) return (b[1]! * 256 + b[2]!) / 10 - 40;
     return null;
-  }),
+  }, true),
   gauge("0177", "Темп. интеркулера (CACT)", "°C", 1, 0, "slow", (b) => {
     if (b.length >= 2) return b[1]! - 40;
     return b.length >= 1 ? b[0]! - 40 : null;
-  }),
+  }, true),
   gauge("0178", "Темп. выхлопа EGT (B1)", "°C", 2, 0, "slow", (b) => {
     if (b.length >= 3) return (b[1]! * 256 + b[2]!) / 10 - 40;
     return null;
-  }),
+  }, true),
   gauge("010A", "Давление топлива", "кПа", 1, 0, "slow", (b) => (b.length >= 1 ? b[0]! * 3 : null)),
   gauge("0123", "Давление в рампе", "кПа", 2, 0, "slow", (b) => {
     const value = word(b);
@@ -176,14 +179,14 @@ export const LIVE_PIDS: LivePidDefinition[] = [
     if (value >= 0x8000) value -= 0x10000;
     return value / 4;
   }),
-  gauge("0167", "Темп. ОЖ (датчики)", "°C", 3, 0, "slow", (b) => {
+  gauge("0167", "Темп. ОЖ (датчики)", "°C", 1, 0, "slow", (b) => {
     if (b.length >= 2 && b[0]! <= 0x0f) return b[1]! - 40;
     return b.length >= 1 ? b[0]! - 40 : null;
-  }),
-  gauge("0168", "Темп. впуска (датчики)", "°C", 3, 0, "slow", (b) => {
+  }, true),
+  gauge("0168", "Темп. впуска (датчики)", "°C", 1, 0, "slow", (b) => {
     if (b.length >= 2 && b[0]! <= 0x0f) return b[1]! - 40;
     return b.length >= 1 ? b[0]! - 40 : null;
-  }),
+  }, true),
   gauge("0144", "Смесь λ", "", 2, 3, "fast", (b) => {
     const value = word(b);
     return value == null ? null : value / 32768;
@@ -279,10 +282,46 @@ export function parseMode01Pid(raw: string, pidByte: number): number[] | null {
   return null;
 }
 
-/** `010C0D 1` — mode 01 PIDs, and ask ELM to return after the first ECU. */
+/** `010C0D 1` — mode 01 PIDs; pass `responses = 0` when a multi-frame ISO-TP response is expected. */
 export function formatMode01Request(pids: number[], responses = 1): string {
   const body = pids.map((pid) => pid.toString(16).padStart(2, "0").toUpperCase()).join("");
-  return `01${body} ${responses.toString(16).toUpperCase()}`;
+  return responses > 0 ? `01${body} ${responses.toString(16).toUpperCase()}` : `01${body}`;
+}
+
+/**
+ * Packs Mode 01 PIDs so every multi-PID request fits inside a single 7-byte ISO-TP CAN frame
+ * (`0x41` + sum of `1 + pid.bytes` <= 7, max 3 PIDs). That lets ELM327 return immediately on
+ * frame `1` (`01... 1`) without truncating trailing PIDs into an unread Consecutive Frame.
+ */
+export function packSingleFrameMode01Batches(defs: LivePidDefinition[]): LivePidDefinition[][] {
+  const batches: LivePidDefinition[][] = [];
+  let current: LivePidDefinition[] = [];
+  let payloadBytes = 1; // 0x41 response SID
+
+  for (const def of defs) {
+    const entryCost = 1 + def.bytes;
+    if (def.solo || entryCost > 6) {
+      if (current.length > 0) {
+        batches.push(current);
+        current = [];
+        payloadBytes = 1;
+      }
+      batches.push([def]);
+      continue;
+    }
+    if (current.length >= 3 || payloadBytes + entryCost > 7) {
+      if (current.length > 0) batches.push(current);
+      current = [def];
+      payloadBytes = 1 + entryCost;
+    } else {
+      current.push(def);
+      payloadBytes += entryCost;
+    }
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
 }
 
 /**

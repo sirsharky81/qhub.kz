@@ -109,6 +109,7 @@ import {
   formatMode01Request,
   freezeFrameDtc,
   formatPidValue,
+  packSingleFrameMode01Batches,
   parseDtcsFromElmResponse,
   parseMode01Bundle,
   parseMode01Pid,
@@ -274,8 +275,10 @@ export class ObdBleSession {
   private elmIdentity: ElmIdentity | null = null;
   private bitmaps = new Map<number, number[]>();
   private readingCache = new Map<string, LivePidReading>();
+  private unsupportedPids = new Set<string>();
   private sweep = 0;
   private batching: boolean | null = null;
+  private singleFrameUdsSupported = true;
   private lineMode: "obd" | "monitor" | "uds" = "obd";
   /** DTC scan and DID sweeps change ATST/ATH without leaving UDS mode. The next request must reload the profile. */
   private udsProfileStale = false;
@@ -371,6 +374,7 @@ export class ObdBleSession {
     request: string,
     developer: boolean,
     nTaHex?: string | null,
+    options?: { singleFrame?: boolean; timeoutMs?: number },
   ): Promise<{ raw: string; parsed: UdsParsed }> {
     const gate = assessUdsRequest(request, developer);
     if (!gate.ok) throw new Error(gate.message);
@@ -385,8 +389,9 @@ export class ObdBleSession {
       Number.parseInt(txId, 16),
       rxId ? Number.parseInt(rxId, 16) : undefined,
       request,
-      5_000,
+      options?.timeoutMs ?? 5_000,
       nTaHex,
+      options?.singleFrame,
     );
     return { raw, parsed: parseUdsResponse(raw, gate.sid) };
   }
@@ -2252,6 +2257,8 @@ export class ObdBleSession {
   async linkVehicle(): Promise<VehicleLinkState> {
     await this.leaveSpecialMode();
     if (!this.elm) throw new Error("Сначала подключите адаптер");
+    this.unsupportedPids.clear();
+    this.singleFrameUdsSupported = true;
     const protocolLog = await this.elm.initForObd();
     const probe = await this.elm.probeStandardObd();
     const supported = parseMode01Pid(probe, 0x00);
@@ -2338,7 +2345,9 @@ export class ObdBleSession {
   async readLivePids(onlyPids?: ReadonlySet<string>): Promise<LivePidReading[]> {
     await this.leaveSpecialMode();
     this.requireVehicle();
-    const supported = LIVE_PIDS.filter((def) => this.pidIsSupported(def));
+    const supported = LIVE_PIDS.filter(
+      (def) => this.pidIsSupported(def) && !this.unsupportedPids.has(def.pid),
+    );
     const wantsBoost = !onlyPids || onlyPids.size === 0 || onlyPids.has("01BOOST");
     const filtered =
       onlyPids && onlyPids.size > 0
@@ -2353,13 +2362,14 @@ export class ObdBleSession {
     this.sweep += 1;
     const todo = visible.filter((def) => def.pace === "fast" || refreshSlow);
 
-    // If neither 010B nor 0187 is in the supported bitmap (e.g. FA24F hides 010B in 0100), probe 0187 and 010B directly
+    // If neither 010B nor 0187 is in the supported bitmap (e.g. FA24F hides 010B in 0100),
+    // probe 0187 / 010B until one responds or is cached in unsupportedPids (never repeat NO DATA every pass).
     const hasMapTodo = todo.some((d) => d.pid === "010B" || d.pid === "0187");
     if (wantsBoost && !hasMapTodo) {
       const def87 = LIVE_PIDS.find((d) => d.pid === "0187");
       const def0B = LIVE_PIDS.find((d) => d.pid === "010B");
-      if (def87) todo.push(def87);
-      if (def0B) todo.push(def0B);
+      if (def87 && !this.unsupportedPids.has("0187")) todo.push(def87);
+      if (def0B && !this.unsupportedPids.has("010B")) todo.push(def0B);
     }
 
     await this.fillReadings(todo);
@@ -2409,8 +2419,10 @@ export class ObdBleSession {
     this.elmIdentity = null;
     this.bitmaps.clear();
     this.readingCache.clear();
+    this.unsupportedPids.clear();
     this.sweep = 0;
     this.batching = null;
+    this.singleFrameUdsSupported = true;
     this.lineMode = "obd";
     this.udsProfileStale = false;
     this.canProtocol = null;
@@ -2432,8 +2444,10 @@ export class ObdBleSession {
     this.elmIdentity = null;
     this.bitmaps.clear();
     this.readingCache.clear();
+    this.unsupportedPids.clear();
     this.sweep = 0;
     this.batching = null;
+    this.singleFrameUdsSupported = true;
     this.linkLost?.();
   }
 
@@ -2477,8 +2491,10 @@ export class ObdBleSession {
     request: string,
     timeoutMs = 5_000,
     extAddrHex?: string | null,
+    singleFrame?: boolean,
   ): Promise<string> {
-    const send = async () => {
+    const useSingleFrameHint = Boolean(singleFrame && this.singleFrameUdsSupported && !extAddrHex);
+    const send = async (withFrameHint: boolean) => {
       if (rx == null && tx >= 0x7e0 && tx <= 0x7e7 && !extAddrHex) {
         await this.elm!.setCanHeader(tx, undefined, null);
         await this.elm!.clearRxFilter();
@@ -2486,14 +2502,20 @@ export class ObdBleSession {
         const effectiveRx = rx ?? ((tx + 8) & 0x7ff);
         await this.elm!.setCanHeader(tx, effectiveRx, extAddrHex);
       }
-      return this.elm!.sendPayload(request, timeoutMs);
+      const payload = withFrameHint ? `${request.trim()} 1` : request;
+      const raw = await this.elm!.sendPayload(payload, timeoutMs);
+      if (withFrameHint && /^\s*\?\s*>?\s*$/.test(raw)) {
+        this.singleFrameUdsSupported = false;
+        return this.elm!.sendPayload(request, timeoutMs);
+      }
+      return raw;
     };
     try {
-      return await send();
+      return await send(useSingleFrameHint);
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       if (!/Таймаут ELM/i.test(message)) throw error;
-      return send();
+      return send(false);
     }
   }
 
@@ -2526,10 +2548,12 @@ export class ObdBleSession {
   }
 
   private async fillReadings(defs: LivePidDefinition[]): Promise<void> {
-    const size = this.batching === false ? 1 : 4;
-    for (let offset = 0; offset < defs.length; ) {
-      const chunk = defs.slice(offset, offset + (this.batching === false ? 1 : size));
-      offset += chunk.length;
+    if (this.batching === false) {
+      for (const def of defs) await this.readSingle(def);
+      return;
+    }
+    const batches = packSingleFrameMode01Batches(defs);
+    for (const chunk of batches) {
       if (chunk.length > 1 && this.batching !== false) {
         const ok = await this.readBatch(chunk);
         if (ok) {
@@ -2550,7 +2574,7 @@ export class ObdBleSession {
     try {
       const raw = await this.elm!.obdMode(
         formatMode01Request(specs.map((spec) => spec.pid), 1),
-        4_000,
+        2_500,
       );
       const parsed = parseMode01Bundle(raw, specs);
       if (parsed.size === 0) return false;
@@ -2577,12 +2601,17 @@ export class ObdBleSession {
 
   private async readSingle(def: LivePidDefinition): Promise<void> {
     const pid = Number.parseInt(def.pid.slice(2, 4), 16);
+    const singleFrame = !def.solo && 1 + def.bytes <= 6;
     try {
-      const raw = await this.elm!.obdMode(formatMode01Request([pid], 1), 2_500);
+      const raw = await this.elm!.obdMode(formatMode01Request([pid], singleFrame ? 1 : 0), 2_000);
       const bytes = parseMode01Pid(raw, pid);
+      if (!bytes && /\bNO DATA\b|7F\s*01\s*(?:11|12|31)\b/i.test(raw)) {
+        this.unsupportedPids.add(def.pid);
+      }
+      const slice = bytes ? (def.solo ? bytes : bytes.slice(0, def.bytes)) : null;
       this.readingCache.set(def.pid, {
         def,
-        value: bytes && bytes.length >= def.bytes ? def.decode(bytes.slice(0, def.bytes)) : null,
+        value: slice && slice.length >= def.bytes ? def.decode(slice) : null,
         raw,
       });
     } catch (error) {

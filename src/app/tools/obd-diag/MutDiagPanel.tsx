@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useScreenWakeLock } from "@/lib/obd/use-screen-wake-lock";
+import { LiveBigScreenModal } from "./LiveBigScreenModal";
 import { LiveMetricCards } from "./LiveMetricCards";
 import type {
   CatalogEcu,
@@ -75,10 +77,6 @@ const PACKAGE_LABEL: Record<MitsubishiServicePackageId, string> = {
   meter_body: "Приборка и кузов",
 };
 
-function csvCell(value: string): string {
-  return `"${value.replace(/"/g, '""')}"`;
-}
-
 function addressKey(tx: string, rx: string): string {
   return `${tx.toUpperCase()}-${rx.toUpperCase()}`;
 }
@@ -148,7 +146,10 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
   const [meter, setMeter] = useState<MitsubishiMeterReport | null>(null);
   const tcmLiveRef = useRef(false);
   const [tcmLive, setTcmLive] = useState(false);
+  const [bigScreenOpen, setBigScreenOpen] = useState(false);
   const [selectedSkey, setSelectedSkey] = useState<string | null>(null);
+
+  useScreenWakeLock(live || tcmLive || bigScreenOpen);
   const [serviceResult, setServiceResult] = useState<MitsubishiServiceExecutionResult | null>(null);
   const [mutActuators, setMutActuators] = useState<CatalogMutStep[]>([]);
   const [mutSpecial, setMutSpecial] = useState<CatalogMutFunctionGroup[]>([]);
@@ -746,34 +747,12 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       setLiveMinMaxTick((t) => t + 1);
       setLiveNow(now);
       setSamples((prev) => [...prev, { t: Date.now(), values: numeric }].slice(-MAX_POINTS));
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await new Promise((resolve) => setTimeout(resolve, 40));
       }
     } finally {
       liveRunning.current = false;
       setLive(false);
     }
-  };
-
-  const downloadCsv = () => {
-    const columns = pickedSignals;
-    const header = ["time", ...columns.map((signal) => signal.nameRu || signal.nameEn)].map(csvCell);
-    const lines = [header.join(",")];
-    for (const sample of samples) {
-      const cells = [
-        new Date(sample.t).toISOString(),
-        ...columns.map((signal) => {
-          const value = sample.values[signal.id];
-          return value == null ? "" : String(value);
-        }),
-      ].map(csvCell);
-      lines.push(cells.join(","));
-    }
-    const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `mut-live-${selected?.nameEn || "ecu"}.csv`;
-    link.click();
-    URL.revokeObjectURL(link.href);
   };
 
   const downloadVisit = () => {
@@ -848,27 +827,37 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         className="scroll-mt-3 space-y-2 rounded-xl border border-emerald-500/30 bg-white p-3"
       >
         <div className="sticky top-0 z-20 -mx-3 space-y-2 border-b border-gray-200 bg-white/95 px-3 pb-3 pt-0.5 backdrop-blur-sm">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
               <h3 className="truncate text-sm font-semibold text-emerald-700">Live · {selected.nameRu}</h3>
             </div>
-            <button
-              type="button"
-              disabled={phase !== "vehicle" || busy || picked.length === 0}
-              onClick={() => {
-                if (live) {
-                  stopLive.current = true;
-                  setLive(false);
-                  return;
-                }
-                void startLive();
-              }}
-              className={`shrink-0 rounded-xl px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-40 ${
-                live ? "bg-amber-600" : "bg-emerald-600"
-              }`}
-            >
-              {live ? "Стоп" : `Старт (${picked.length})`}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={phase !== "vehicle" || busy || picked.length === 0}
+                onClick={() => {
+                  if (live) {
+                    stopLive.current = true;
+                    setLive(false);
+                    return;
+                  }
+                  void startLive();
+                }}
+                className={`shrink-0 rounded-xl px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-40 ${
+                  live ? "bg-amber-600" : "bg-emerald-600"
+                }`}
+              >
+                {live ? "Стоп" : `Старт (${picked.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={picked.length === 0}
+                onClick={() => setBigScreenOpen(true)}
+                className="shrink-0 rounded-xl border border-gray-900 bg-gray-900 px-3 py-2.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+              >
+                ⛶ Большой экран
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap gap-1">
             <button
@@ -968,16 +957,39 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
               );
             })}
           </ul>
-          <button
-            type="button"
-            disabled={samples.length === 0}
-            onClick={downloadCsv}
-            className="mt-2 rounded-lg border border-gray-300 px-3 py-1.5 text-xs text-gray-800 disabled:opacity-40"
-          >
-            CSV ({samples.length})
-          </button>
         </details>
         ) : null}
+
+        <LiveBigScreenModal
+          open={bigScreenOpen}
+          onClose={() => setBigScreenOpen(false)}
+          title={selected ? `MMC · ${selected.nameRu}` : "MMC Live"}
+          subtitle="Data List · Экран не гаснет"
+          items={pickedSignals.map((signal) => {
+            void liveMinMaxTick;
+            const stats = liveMinMaxRef.current.get(signal.id);
+            const digits = Math.min(Math.max(signal.decimals, 0), 6);
+            return {
+              id: signal.id,
+              label: signal.nameRu || signal.nameEn,
+              value: liveNow[signal.id] ?? "—",
+              unit: signal.unit,
+              minText: stats ? stats.min.toFixed(digits) : null,
+              maxText: stats ? stats.max.toFixed(digits) : null,
+              highlight: live,
+            };
+          })}
+          liveActive={live}
+          canToggleLive={phase === "vehicle" && !busy && picked.length > 0}
+          onToggleLive={() => {
+            if (live) {
+              stopLive.current = true;
+              setLive(false);
+              return;
+            }
+            void startLive();
+          }}
+        />
 
         {mutWorkspace === "actuator" ? (
           <div className="space-y-2">

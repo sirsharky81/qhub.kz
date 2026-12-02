@@ -72,7 +72,9 @@ export async function readElmUntilQuietPrompt(
   options?: { quietMs?: number; allowBarePrompt?: boolean },
 ): Promise<string> {
   const started = Date.now();
-  const quietMs = options?.quietMs ?? 25;
+  // ELM327 prints `>` strictly as the final byte of a response; waiting 25ms after `>`
+  // added ~30ms of dead timer latency to every AT/OBD/UDS command.
+  const quietMs = options?.quietMs ?? 0;
   const allowBarePrompt = options?.allowBarePrompt ?? false;
 
   while (Date.now() - started < timeoutMs) {

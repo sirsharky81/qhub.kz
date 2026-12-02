@@ -282,6 +282,54 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x7a1,
+    rx: 0x7a9,
+    abbr: "PS2",
+    nameEn: "Power Steering (BRZ)",
+    title: "Power Steering · Электроусилитель руля (альтернативный)",
+    group: "Chassis",
+    primarySystemId: "sys-ps",
+    safetyCritical: true,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x745,
+    rx: 0x74d,
+    abbr: "DCCD",
+    nameEn: "Driver's Control Center Differential",
+    title: "DCCD · Активный межосевой дифференциал",
+    group: "Powertrain",
+    primarySystemId: "sys-dccd",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x741,
+    rx: 0x749,
+    abbr: "DAM",
+    nameEn: "Electric Control Damper",
+    title: "Electric Damper · Адаптивные амортизаторы",
+    group: "Chassis",
+    primarySystemId: "sys-dam",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x7a6,
+    rx: 0x7ae,
+    abbr: "HPM",
+    nameEn: "3D High-Precision Map",
+    title: "High-Precision Map · Модуль высокоточной карты",
+    group: "Chassis",
+    primarySystemId: "sys-hpm",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x7b3,
     rx: 0x7bb,
     abbr: "SAS",
@@ -455,6 +503,18 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     abbr: "AC",
     nameEn: "Air Conditioner",
     title: "Air Conditioner · Климат-контроль Auto A/C",
+    group: "Body",
+    primarySystemId: "sys-ac",
+    safetyCritical: false,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
+    tx: 0x777,
+    rx: 0x77f,
+    abbr: "AC2",
+    nameEn: "Air Conditioner (Gen4)",
+    title: "Air Conditioner · Климат-контроль (альтернативный)",
     group: "Body",
     primarySystemId: "sys-ac",
     safetyCritical: false,
@@ -2323,23 +2383,171 @@ function sanitizeWorkSupport(items: readonly SubaruWorkSupportItem[]): SubaruWor
   return items.filter((item) => !EXCLUDED_SUBARU_CODING_WORK_IDS.has(item.id));
 }
 
+export interface SubaruVehicleContext {
+  vehicleId?: string | null;
+  vin?: string | null;
+  modelYear?: number | null;
+  reportsByTx?: Record<string, ModuleDtcReport>;
+}
+
+export interface SubaruVehicleRouting {
+  chassisSeries: string | null;
+  modelYear: number | null;
+  sgpGen2Powertrain: boolean;
+  usesSubBusPrg7D: boolean;
+  usesSubBusSeatAB: boolean;
+  usesUnifiedSmt751: boolean;
+  usesAc777: boolean;
+  acDtmVariant: "12405" | "12404" | "12401";
+  usesMfd7D5: boolean;
+  usesBrzPs7A1: boolean;
+}
+
 /**
- * Returns the complete SSM4 drill-down profile (Select Function tabs, Active Tests,
+ * Resolves exact CAN target architecture & DTM variant from VIN, selected model, and model year
+ * matching official Subaru `VehicleSystem.xml` (NA / EU / JP).
+ */
+export function resolveSubaruVehicleRouting(context?: SubaruVehicleContext): SubaruVehicleRouting {
+  const cleanVin = context?.vin ? context.vin.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+  const decoded = cleanVin.length >= 5 ? decodeSubaruVinInfo(cleanVin) : null;
+  const vehicleId = context?.vehicleId ?? decoded?.vehicle?.id ?? null;
+  const modelYear = context?.modelYear ?? decoded?.modelYear ?? null;
+  const wmi = cleanVin.slice(0, 3);
+  const chassisSeries =
+    cleanVin.length >= 5 && (wmi === "JF1" || wmi === "JF2" || wmi === "4S3" || wmi === "4S4")
+      ? cleanVin.slice(3, 5)
+      : null;
+
+  // SGP Gen2 Powertrain (`7A2->7AA` EGI & `7A3->7AB` TM):
+  // BT/BW (Outback VI / Legacy VII), WM (Ascent), VB/VN (WRX II / Levorg II),
+  // GU (Crosstrek III / Impreza VI), SL (Forester VI 2025+), ZD (BRZ II).
+  let sgpGen2Powertrain = false;
+  if (chassisSeries) {
+    sgpGen2Powertrain = ["BT", "BW", "WM", "VB", "VN", "GU", "SL", "ZD"].includes(chassisSeries);
+  } else if (
+    vehicleId === "bt-outback-sgp" ||
+    vehicleId === "wm-ascent-sgp" ||
+    vehicleId === "zd8-brz"
+  ) {
+    sgpGen2Powertrain = true;
+  } else if (vehicleId === "va-vm-vb-wrx-levorg") {
+    sgpGen2Powertrain = modelYear == null ? true : modelYear >= 2022;
+  } else if (vehicleId === "gt-gk-xv-impreza-sgp") {
+    sgpGen2Powertrain = modelYear != null && modelYear >= 2024;
+  } else if (vehicleId === "sk-forester-sgp") {
+    sgpGen2Powertrain = modelYear != null && modelYear >= 2025;
+  }
+
+  // PRG on sub-bus `750->758 [N_TA=7D]`: Forester SK/SJ, Ascent WM, Outback BS, Levorg VN/VM
+  const usesSubBusPrg7D = chassisSeries
+    ? ["SK", "SJ", "WM", "BS", "BN", "VN", "VM"].includes(chassisSeries)
+    : vehicleId === "wm-ascent-sgp" ||
+      vehicleId === "bn-bs-sj-gen4" ||
+      (vehicleId === "sk-forester-sgp" && (modelYear == null || modelYear < 2025));
+
+  // SEAT on sub-bus `750->758 [N_TA=AB]`: SK, GT/GK, BS/BN/SJ, VA/VM, early WM (<=2022)
+  const usesSubBusSeatAB = chassisSeries
+    ? ["SK", "GT", "GK", "BS", "BN", "SJ", "GP", "GJ", "VA", "VM"].includes(chassisSeries) ||
+      (chassisSeries === "WM" && modelYear != null && modelYear <= 2022)
+    : vehicleId === "bn-bs-sj-gen4" ||
+      (vehicleId === "sk-forester-sgp" && (modelYear == null || modelYear < 2025)) ||
+      (vehicleId === "gt-gk-xv-impreza-sgp" && (modelYear == null || modelYear < 2024)) ||
+      (vehicleId === "va-vm-vb-wrx-levorg" && modelYear != null && modelYear < 2022) ||
+      (vehicleId === "wm-ascent-sgp" && modelYear != null && modelYear <= 2022);
+
+  // Unified Keyless Access `SMT` (`751->759`) vs split `SMTP` (`7C1`) / `SMTC` (`7B4`)
+  const usesUnifiedSmt751 = chassisSeries
+    ? ["BS", "BN", "SJ", "GP", "GJ", "VA", "VM", "GT", "GK", "ZC"].includes(chassisSeries) ||
+      (chassisSeries === "SK" && modelYear != null && modelYear <= 2021) ||
+      (chassisSeries === "WM" && modelYear != null && modelYear <= 2022)
+    : vehicleId === "bn-bs-sj-gen4" ||
+      (vehicleId === "gt-gk-xv-impreza-sgp" && modelYear != null && modelYear < 2024) ||
+      (vehicleId === "va-vm-vb-wrx-levorg" && modelYear != null && modelYear < 2022) ||
+      (vehicleId === "sk-forester-sgp" && modelYear != null && modelYear <= 2021) ||
+      (vehicleId === "wm-ascent-sgp" && modelYear != null && modelYear <= 2022);
+
+  // Outback V / Legacy VI (`BS`/`BN`) Auto A/C uses `777->77F` (`12404_DTM.xml`)
+  const usesAc777 = chassisSeries
+    ? chassisSeries === "BS" || chassisSeries === "BN"
+    : vehicleId === "bn-bs-sj-gen4";
+
+  let acDtmVariant: "12405" | "12404" | "12401" = "12405";
+  if (chassisSeries && ["SJ", "GP", "GJ", "VA", "VM", "ZC"].includes(chassisSeries)) {
+    acDtmVariant = "12401";
+  } else if (usesAc777) {
+    acDtmVariant = "12404";
+  } else if (vehicleId === "va-vm-vb-wrx-levorg" && modelYear != null && modelYear < 2022) {
+    acDtmVariant = "12401";
+  }
+
+  // Gen4 / VA / VM Multi-Function Display (`7D5->7DD`, `12450_DTM.xml`) vs CP1 `CCU` (`7D0->7D8`, `12535_DTM.xml`)
+  const mfd7D5RespondedOnly =
+    Boolean(context?.reportsByTx?.["7D5"]?.responded) &&
+    !context?.reportsByTx?.["7D0"]?.responded;
+  const usesMfd7D5 =
+    mfd7D5RespondedOnly ||
+    (chassisSeries
+      ? ["SJ", "GP", "GJ", "VA", "VM", "BS", "BN"].includes(chassisSeries)
+      : vehicleId === "bn-bs-sj-gen4" ||
+        (vehicleId === "va-vm-vb-wrx-levorg" && modelYear != null && modelYear < 2022));
+
+  // BRZ ZC6 / ZD8 Power Steering (`7A1->7A9`)
+  const usesBrzPs7A1 = chassisSeries
+    ? chassisSeries === "ZD" || chassisSeries === "ZC"
+    : vehicleId === "zd8-brz";
+
+  return {
+    chassisSeries,
+    modelYear,
+    sgpGen2Powertrain,
+    usesSubBusPrg7D,
+    usesSubBusSeatAB,
+    usesUnifiedSmt751,
+    usesAc777,
+    acDtmVariant,
+    usesMfd7D5,
+    usesBrzPs7A1,
+  };
+}
+
+/**
+ * Returns the complete drill-down profile (Select Function tabs, Active Tests,
  * Work Support, Cancel Codes, Customize, and Signals) for any system in `SSM4_FULL_SYSTEMS`.
  */
-export function getSubaruBlockProfile(system: Ssm4SystemEntry): SubaruBlockProfile {
+export function getSubaruBlockProfile(
+  system: Ssm4SystemEntry,
+  context?: SubaruVehicleContext,
+): SubaruBlockProfile {
   const tx = system.txHex.toUpperCase();
   const activeTests = ACTIVE_TESTS_BY_TX[tx] ?? [];
   const rawWork = WORK_SUPPORT_BY_SYSTEM_ID[system.id] ?? [];
   const workSupport = sanitizeWorkSupport(rawWork);
   const cancelCodes = CANCEL_CODES_BY_TX[tx] ?? [];
   const customizeItems = CUSTOMIZE_BY_SYSTEM_ID[system.id] ?? [];
-  const signals =
+  let signals =
     system.ssmDtmId === 0
       ? []
-      : SSM4_SIGNALS.filter((s) =>
-          s.systemIds ? s.systemIds.includes(system.id) : s.ecuId === system.ecuId,
+      : system.id === "sys-egi"
+        ? SSM4_SIGNALS.filter((s) => s.systemIds?.includes("sys-egi"))
+        : SSM4_SIGNALS.filter((s) =>
+            s.systemIds ? s.systemIds.includes(system.id) : s.ecuId === system.ecuId,
+          );
+
+  if (context && signals.length > 0) {
+    const routing = resolveSubaruVehicleRouting(context);
+    if (system.id === "sys-ac") {
+      if (routing.acDtmVariant === "12401") {
+        signals = signals.filter(
+          (s) => s.addressOrDid !== "1222" && s.addressOrDid !== "1250",
         );
+      } else if (routing.acDtmVariant === "12404") {
+        signals = signals.filter((s) => s.addressOrDid !== "1250");
+      }
+    } else if (system.id === "sys-ccu" && routing.usesMfd7D5 && !context.reportsByTx?.["7D0"]?.responded) {
+      const mfdSharedDids = new Set(["1021", "1022", "1023", "1025"]);
+      signals = signals.filter((s) => mfdSharedDids.has(s.addressOrDid.toUpperCase()));
+    }
+  }
 
   const tabs: SubaruFunctionTabId[] = ["dtc"];
   if (cancelCodes.length > 0 || system.functions.includes(907)) {
@@ -2368,8 +2576,8 @@ export function getSubaruBlockProfile(system: Ssm4SystemEntry): SubaruBlockProfi
   };
 }
 
-export function getAllSubaruBlockProfiles(): SubaruBlockProfile[] {
-  return SSM4_FULL_SYSTEMS.map(getSubaruBlockProfile);
+export function getAllSubaruBlockProfiles(context?: SubaruVehicleContext): SubaruBlockProfile[] {
+  return SSM4_FULL_SYSTEMS.map((sys) => getSubaruBlockProfile(sys, context));
 }
 
 export interface SubaruCanTargetPair {
@@ -2384,23 +2592,33 @@ export function subaruTargetReportKey(txHex: string, nTaHex?: string | null): st
   return cleanNta ? `${cleanTx}:${cleanNta}` : cleanTx;
 }
 
+function prioritizeRespondingTargets(
+  targets: SubaruCanTargetPair[],
+  reportsByTx?: Record<string, ModuleDtcReport>,
+): SubaruCanTargetPair[] {
+  if (!reportsByTx || targets.length <= 1) return targets;
+  const responded: SubaruCanTargetPair[] = [];
+  const rest: SubaruCanTargetPair[] = [];
+  for (const t of targets) {
+    if (reportsByTx[subaruTargetReportKey(t.txHex, t.nTaHex)]?.responded) {
+      responded.push(t);
+    } else {
+      rest.push(t);
+    }
+  }
+  return responded.length > 0 ? [...responded, ...rest] : targets;
+}
+
 /**
  * Resolves ordered candidate CAN (tx, rx, nTaHex) pairs for a Subaru logical system.
- * Official SSM4 `Component.xml` pairs + SGP generation alternates:
- * - Transmission: 7A3→7AB (SGP Gen2) and 7E1→7E9 (standard SSM4 TCM)
- * - Engine: 7E0→7E8 and 7A2→7AA
- * - Meter: 783→78B and 7C0→7C8
- * - A/C: 7C4→7CC and 777→77F
- * - Headlight: 747→74F and 74C→754
- * - Cockpit / MFD: 7D0→7D8 and 7D5→7DD
- * - Telematics: 776→77E and 765→76D
- * - Keyless SMTP/SMTC: 7C1→7C9 / 7B4→7BC and 751→759
- * - ISO-TP Extended sub-bus nodes (750 + N_TA C1/90/91/92/93/EC) stay strictly isolated on their N_TA!
+ * When `context` (VIN / selected model / scan reports) is supplied, prioritizes the exact
+ * physical ECU address used on that chassis generation plus any live responding module.
  */
 export function getSubaruCandidateCanTargets(
   txHex: string,
   rxHex: string,
   nTaHex?: string | null,
+  context?: SubaruVehicleContext,
 ): SubaruCanTargetPair[] {
   const cleanTx = txHex.trim().toUpperCase();
   const cleanRx = rxHex.trim().toUpperCase();
@@ -2412,71 +2630,130 @@ export function getSubaruCandidateCanTargets(
   if (cleanNta) {
     return [primary];
   }
-  if (cleanTx === "7E1") {
-    return [{ txHex: "7A3", rxHex: "7AB" }, primary];
+
+  // Zero-context call preserves deterministic default order
+  if (!context) {
+    if (cleanTx === "7E1") {
+      return [{ txHex: "7A3", rxHex: "7AB" }, primary];
+    }
+    if (cleanTx === "7E0") {
+      return [primary, { txHex: "7A2", rxHex: "7AA" }];
+    }
+    if (cleanTx === "783") {
+      return [primary, { txHex: "7C0", rxHex: "7C8" }];
+    }
+    if (cleanTx === "7C4") {
+      return [primary, { txHex: "777", rxHex: "77F" }];
+    }
+    if (cleanTx === "752") {
+      return [primary, { txHex: "740", rxHex: "748" }];
+    }
+    if (cleanTx === "787") {
+      return [primary, { txHex: "784", rxHex: "78C" }];
+    }
+    if (cleanTx === "747") {
+      return [primary, { txHex: "74C", rxHex: "754" }];
+    }
+    if (cleanTx === "74C") {
+      return [primary, { txHex: "747", rxHex: "74F" }];
+    }
+    if (cleanTx === "7D0") {
+      return [primary, { txHex: "7D5", rxHex: "7DD" }];
+    }
+    if (cleanTx === "7D5") {
+      return [primary, { txHex: "7D0", rxHex: "7D8" }];
+    }
+    if (cleanTx === "776") {
+      return [primary, { txHex: "765", rxHex: "76D" }];
+    }
+    if (cleanTx === "765") {
+      return [primary, { txHex: "776", rxHex: "77E" }];
+    }
+    if (cleanTx === "7C1" || cleanTx === "7B4") {
+      return [primary, { txHex: "751", rxHex: "759" }];
+    }
+    if (cleanTx === "757") {
+      return [primary, { txHex: "750", rxHex: "758", nTaHex: "7D" }];
+    }
+    if (cleanTx === "754") {
+      return [primary, { txHex: "750", rxHex: "758", nTaHex: "AB" }];
+    }
+    if (cleanTx === "750") {
+      return [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
+    }
+    return [primary];
   }
-  if (cleanTx === "7E0") {
-    return [primary, { txHex: "7A2", rxHex: "7AA" }];
+
+  const routing = resolveSubaruVehicleRouting(context);
+  let targets: SubaruCanTargetPair[];
+
+  if (cleanTx === "7E1" || cleanTx === "7A3") {
+    const sgp2: SubaruCanTargetPair = { txHex: "7A3", rxHex: "7AB" };
+    const std: SubaruCanTargetPair = { txHex: "7E1", rxHex: "7E9" };
+    targets = routing.sgpGen2Powertrain ? [sgp2, std] : [std, sgp2];
+  } else if (cleanTx === "7E0" || cleanTx === "7A2") {
+    const sgp2: SubaruCanTargetPair = { txHex: "7A2", rxHex: "7AA" };
+    const std: SubaruCanTargetPair = { txHex: "7E0", rxHex: "7E8" };
+    targets = routing.sgpGen2Powertrain ? [sgp2, std] : [std, sgp2];
+  } else if (cleanTx === "746" || cleanTx === "7A1") {
+    const std: SubaruCanTargetPair = { txHex: "746", rxHex: "74E" };
+    const brz: SubaruCanTargetPair = { txHex: "7A1", rxHex: "7A9" };
+    targets = routing.usesBrzPs7A1 ? [brz, std] : [std, brz];
+  } else if (cleanTx === "783") {
+    targets = [primary, { txHex: "7C0", rxHex: "7C8" }];
+  } else if (cleanTx === "7C4" || cleanTx === "777") {
+    const sgp: SubaruCanTargetPair = { txHex: "7C4", rxHex: "7CC" };
+    const gen4: SubaruCanTargetPair = { txHex: "777", rxHex: "77F" };
+    targets = routing.usesAc777 ? [gen4, sgp] : [sgp, gen4];
+  } else if (cleanTx === "752") {
+    targets = [primary, { txHex: "740", rxHex: "748" }];
+  } else if (cleanTx === "787") {
+    targets = [primary, { txHex: "784", rxHex: "78C" }];
+  } else if (cleanTx === "747") {
+    targets = [primary, { txHex: "74C", rxHex: "754" }];
+  } else if (cleanTx === "74C") {
+    targets = [primary, { txHex: "747", rxHex: "74F" }];
+  } else if (cleanTx === "7D0" || cleanTx === "7D5") {
+    const ccu: SubaruCanTargetPair = { txHex: "7D0", rxHex: "7D8" };
+    const mfd: SubaruCanTargetPair = { txHex: "7D5", rxHex: "7DD" };
+    targets = routing.usesMfd7D5 ? [mfd, ccu] : [ccu, mfd];
+  } else if (cleanTx === "776") {
+    targets = [primary, { txHex: "765", rxHex: "76D" }];
+  } else if (cleanTx === "765") {
+    targets = [primary, { txHex: "776", rxHex: "77E" }];
+  } else if (cleanTx === "7C1" || cleanTx === "7B4") {
+    const smt: SubaruCanTargetPair = { txHex: "751", rxHex: "759" };
+    targets = routing.usesUnifiedSmt751 ? [smt, primary] : [primary, smt];
+  } else if (cleanTx === "757") {
+    const subBusPrg: SubaruCanTargetPair = { txHex: "750", rxHex: "758", nTaHex: "7D" };
+    targets = routing.usesSubBusPrg7D ? [subBusPrg, primary] : [primary, subBusPrg];
+  } else if (cleanTx === "754") {
+    const subBusSeat: SubaruCanTargetPair = { txHex: "750", rxHex: "758", nTaHex: "AB" };
+    targets = routing.usesSubBusSeatAB ? [subBusSeat, primary] : [primary, subBusSeat];
+  } else if (cleanTx === "750") {
+    targets = [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
+  } else {
+    targets = [primary];
   }
-  if (cleanTx === "783") {
-    return [primary, { txHex: "7C0", rxHex: "7C8" }];
-  }
-  if (cleanTx === "7C4") {
-    return [primary, { txHex: "777", rxHex: "77F" }];
-  }
-  if (cleanTx === "752") {
-    return [primary, { txHex: "740", rxHex: "748" }];
-  }
-  if (cleanTx === "787") {
-    return [primary, { txHex: "784", rxHex: "78C" }];
-  }
-  if (cleanTx === "747") {
-    return [primary, { txHex: "74C", rxHex: "754" }];
-  }
-  if (cleanTx === "74C") {
-    return [primary, { txHex: "747", rxHex: "74F" }];
-  }
-  if (cleanTx === "7D0") {
-    return [primary, { txHex: "7D5", rxHex: "7DD" }];
-  }
-  if (cleanTx === "7D5") {
-    return [primary, { txHex: "7D0", rxHex: "7D8" }];
-  }
-  if (cleanTx === "776") {
-    return [primary, { txHex: "765", rxHex: "76D" }];
-  }
-  if (cleanTx === "765") {
-    return [primary, { txHex: "776", rxHex: "77E" }];
-  }
-  if (cleanTx === "7C1" || cleanTx === "7B4") {
-    return [primary, { txHex: "751", rxHex: "759" }];
-  }
-  if (cleanTx === "757") {
-    return [primary, { txHex: "750", rxHex: "758", nTaHex: "7D" }];
-  }
-  if (cleanTx === "754") {
-    return [primary, { txHex: "750", rxHex: "758", nTaHex: "AB" }];
-  }
-  if (cleanTx === "750") {
-    return [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
-  }
-  return [primary];
+
+  return prioritizeRespondingTargets(targets, context.reportsByTx);
 }
 
 /**
- * Picks the most informative DTC scan report for a logical SSM4 system across its
+ * Picks the most informative DTC scan report for a logical system across its
  * primary and alternate physical CAN IDs (respecting ISO-TP Extended `nTaHex` isolation).
  */
 export function pickSubaruSystemReport(
   system: { txHex: string; rxHex?: string; nTaHex?: string },
   reportsByTx: Record<string, ModuleDtcReport>,
+  context?: SubaruVehicleContext,
 ): ModuleDtcReport | undefined {
   const tx = system.txHex.trim().toUpperCase();
   const rx = (system.rxHex ?? "7FF").trim().toUpperCase();
   if (system.nTaHex) {
     return reportsByTx[subaruTargetReportKey(tx, system.nTaHex)];
   }
-  const candidatesFromTargets = getSubaruCandidateCanTargets(tx, rx).map((t) =>
+  const candidatesFromTargets = getSubaruCandidateCanTargets(tx, rx, undefined, context).map((t) =>
     subaruTargetReportKey(t.txHex, t.nTaHex),
   );
   const keys = Array.from(new Set(candidatesFromTargets));

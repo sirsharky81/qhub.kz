@@ -10,6 +10,7 @@ import {
   type SubaruActiveTestItem,
   type SubaruCanTargetPair,
   type SubaruCancelCodeSpec,
+  type SubaruVehicleContext,
   type SubaruWorkSupportItem,
 } from "@/lib/obd/subaru-ssm4-modules";
 import { SteeringCalConfirmDialog } from "../SteeringCalConfirmDialog";
@@ -27,6 +28,7 @@ interface Props {
   busy: boolean;
   setBusy: (busy: boolean) => void;
   setError: (error: string | null) => void;
+  vehicleContext?: SubaruVehicleContext;
   onBack: () => void;
 }
 
@@ -38,6 +40,7 @@ export function SubaruFunctionPageView({
   busy,
   setBusy,
   setError,
+  vehicleContext,
   onBack,
 }: Props) {
   const [monitorValues, setMonitorValues] = useState<
@@ -61,7 +64,12 @@ export function SubaruFunctionPageView({
     if (!ready || monitorList.length === 0) return;
     setBusy(true);
     setError(null);
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
+    const candidates = getSubaruCandidateCanTargets(
+      system.txHex,
+      system.rxHex,
+      system.nTaHex,
+      vehicleContext,
+    );
     const opened = new Map<string, SubaruCanTargetPair>();
     const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
@@ -72,9 +80,8 @@ export function SubaruFunctionPageView({
       const rows: Array<{ didHex: string; labelRu: string; text: string }> = [];
       for (const m of monitorList) {
         const cleanDid = m.didHex.replace(/\s+/g, "").toUpperCase();
-        const isObd = cleanDid.startsWith("F4") && cleanDid.length === 4;
-        const cmd = isObd ? `01 ${cleanDid.slice(2)}` : `22 ${cleanDid.slice(0, 2)} ${cleanDid.slice(2)}`;
-        const sid = isObd ? 0x01 : 0x22;
+        const isObdMirror = cleanDid.startsWith("F4") && cleanDid.length === 4;
+        const udsCmd = `22 ${cleanDid.slice(0, 2)} ${cleanDid.slice(2)}`;
         const order = [preferred, ...candidates.filter((c) => targetKey(c) !== targetKey(preferred))];
         let text = "Нет ответа";
         let sawNegative = false;
@@ -90,17 +97,37 @@ export function SubaruFunctionPageView({
             }
           }
           try {
-            const { parsed } = await session.sendUds(
+            let { parsed } = await session.sendUds(
               "6",
               target.txHex,
               target.rxHex,
-              cmd,
+              udsCmd,
               false,
               target.nTaHex,
             );
+            let usedSid = 0x22;
+            if (
+              parsed.kind !== "positive" &&
+              isObdMirror &&
+              !target.nTaHex &&
+              (target.txHex === "7E0" || target.txHex === "7E1")
+            ) {
+              const fallbackRes = await session.sendUds(
+                "6",
+                target.txHex,
+                target.rxHex,
+                `01 ${cleanDid.slice(2)}`,
+                false,
+                undefined,
+              );
+              if (fallbackRes.parsed.kind === "positive") {
+                parsed = fallbackRes.parsed;
+                usedSid = 0x01;
+              }
+            }
             if (parsed.kind === "positive") {
               preferred = target;
-              text = formatSubaruUserValue(parsed.payload, sid, target.txHex);
+              text = formatSubaruUserValue(parsed.payload, usedSid, target.txHex);
               lastErr = null;
               break;
             }

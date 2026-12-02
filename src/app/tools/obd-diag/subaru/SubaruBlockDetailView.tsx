@@ -9,6 +9,7 @@ import {
   decodeSsm4SignalPayload,
   type Ssm4SignalDef,
   type Ssm4SystemEntry,
+  type Ssm4VehicleModel,
 } from "@/lib/obd/subaru-ssm4-catalog";
 import {
   classifySubaruDtcStatus,
@@ -20,8 +21,11 @@ import {
   subaruTargetReportKey,
   type SubaruCanTargetPair,
   type SubaruFunctionTabId,
+  type SubaruVehicleContext,
 } from "@/lib/obd/subaru-ssm4-modules";
-import { LiveMetricCards } from "../LiveMetricCards";
+import { useScreenWakeLock } from "@/lib/obd/use-screen-wake-lock";
+import { LiveBigScreenModal } from "../LiveBigScreenModal";
+import { LiveMetricCards, type LiveMetricCard } from "../LiveMetricCards";
 import {
   SubaruFunctionPageView,
   type SelectedBlockFunction,
@@ -39,6 +43,9 @@ interface Props {
   onClearSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
   onBackToList: () => void;
   vin?: string | null;
+  vehicle?: Ssm4VehicleModel;
+  modelYear?: number | null;
+  vehicleContext?: SubaruVehicleContext;
 }
 
 const TAB_LABELS: Record<SubaruFunctionTabId, string> = {
@@ -71,8 +78,17 @@ export function SubaruBlockDetailView({
   onClearSingle,
   onBackToList,
   vin,
+  vehicle,
+  modelYear,
+  vehicleContext,
 }: Props) {
-  const profile = useMemo(() => getSubaruBlockProfile(system), [system]);
+  const ccu7d0Ok = Boolean(vehicleContext?.reportsByTx?.["7D0"]?.responded);
+  const mfd7d5Ok = Boolean(vehicleContext?.reportsByTx?.["7D5"]?.responded);
+  const profile = useMemo(
+    () => getSubaruBlockProfile(system, vehicleContext),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [system, vehicleContext?.vehicleId, vehicleContext?.vin, vehicleContext?.modelYear, ccu7d0Ok, mfd7d5Ok],
+  );
   const [activeTab, setActiveTab] = useState<SubaruFunctionTabId>("dtc");
   const [selectedFn, setSelectedFn] = useState<SelectedBlockFunction | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -85,11 +101,13 @@ export function SubaruBlockDetailView({
     profile.signals.slice(0, defaultSignalCount).map((s) => s.id),
   );
   const [liveActive, setLiveActive] = useState(false);
+  const [bigScreenOpen, setBigScreenOpen] = useState(false);
   const [liveStatusNote, setLiveStatusNote] = useState<string | null>(null);
   const [liveValues, setLiveValues] = useState<Record<string, { text: string; numeric: number | null }>>({});
   const [liveMinMax, setLiveMinMax] = useState<Record<string, { min: number; max: number }>>({});
-  const [csvSamples, setCsvSamples] = useState<Array<{ t: number; values: Record<string, number | null> }>>([]);
   const liveStopRef = useRef(false);
+
+  useScreenWakeLock(liveActive || bigScreenOpen);
 
   // Customize state
   const [customizeValues, setCustomizeValues] = useState<Record<string, string>>({});
@@ -100,10 +118,10 @@ export function SubaruBlockDetailView({
   useEffect(() => {
     liveStopRef.current = true;
     setLiveActive(false);
+    setBigScreenOpen(false);
     setLiveStatusNote(null);
     setLiveValues({});
     setLiveMinMax({});
-    setCsvSamples([]);
     setCustomizeValues({});
     setEcuInfoRows([]);
     setSelectedFn(null);
@@ -156,6 +174,7 @@ export function SubaruBlockDetailView({
         busy={busy}
         setBusy={setBusy}
         setError={setError}
+        vehicleContext={vehicleContext}
         onBack={() => setSelectedFn(null)}
       />
     );
@@ -183,17 +202,46 @@ export function SubaruBlockDetailView({
     setError(null);
     const localMinMax = new Map<string, { min: number; max: number }>();
 
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
+    const candidates = getSubaruCandidateCanTargets(
+      system.txHex,
+      system.rxHex,
+      system.nTaHex,
+      vehicleContext,
+    );
+    const triedSessions = new Set<string>();
     const openedSessions = new Map<string, SubaruCanTargetPair>();
+    const silentTargets = new Set<string>();
+    const singleFrameProvenReqs = new Set<string>();
+    const obd01FallbackReqs = new Set<string>();
     const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
+    let lastKeepAliveAt = Date.now();
+
     const openExtendedSessionOnce = async (target: SubaruCanTargetPair): Promise<boolean> => {
       const key = targetKey(target);
-      if (openedSessions.has(key)) return false;
-      openedSessions.set(key, target);
+      if (triedSessions.has(key)) return false;
+      triedSessions.add(key);
       try {
-        await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
-        return true;
+        const res = await session.sendUds(
+          "6",
+          target.txHex,
+          target.rxHex,
+          "10 03",
+          false,
+          target.nTaHex,
+          { singleFrame: !target.nTaHex, timeoutMs: 1_500 },
+        );
+        if (res.parsed.kind === "positive") {
+          openedSessions.set(key, target);
+          silentTargets.delete(key);
+          lastKeepAliveAt = Date.now();
+          return true;
+        }
+        if (res.parsed.kind === "empty") {
+          silentTargets.add(key);
+        }
+        return false;
       } catch {
+        silentTargets.add(key);
         return false;
       }
     };
@@ -210,10 +258,11 @@ export function SubaruBlockDetailView({
       while (!liveStopRef.current) {
         passCount++;
         const nextValues: Record<string, { text: string; numeric: number | null }> = {};
-        const numericRow: Record<string, number | null> = {};
         let positiveCount = 0;
 
-        if (passCount > 1) {
+        // Every physical UDS 22 request already resets the ECU's 5s S3 session timer;
+        // only send explicit 3E 00 if >2.5s elapsed since the last positive traffic.
+        if (passCount > 1 && openedSessions.size > 0 && Date.now() - lastKeepAliveAt > 2_500) {
           for (const activeTarget of openedSessions.values()) {
             if (liveStopRef.current) break;
             try {
@@ -224,7 +273,9 @@ export function SubaruBlockDetailView({
                 "3E 00",
                 false,
                 activeTarget.nTaHex,
+                { singleFrame: !activeTarget.nTaHex, timeoutMs: 1_200 },
               );
+              lastKeepAliveAt = Date.now();
             } catch {
               /* ignore keepalive errors */
             }
@@ -251,24 +302,56 @@ export function SubaruBlockDetailView({
           if (cachedTarget === null && passCount > 1 && passCount % 10 !== 0) {
             for (const sig of group.signals) {
               nextValues[sig.id] = { text: "—", numeric: null };
-              numericRow[sig.id] = null;
             }
             continue;
           }
 
-          const tryOrder: SubaruCanTargetPair[] =
+          const baseOrder: SubaruCanTargetPair[] =
             cachedTarget != null
               ? [cachedTarget, ...candidates.filter((c) => targetKey(c) !== targetKey(cachedTarget))]
               : [preferredTarget, ...candidates.filter((c) => targetKey(c) !== targetKey(preferredTarget))];
+
+          const tryOrder: SubaruCanTargetPair[] =
+            cachedTarget != null
+              ? baseOrder
+              : [
+                  ...baseOrder.filter((c) => !silentTargets.has(targetKey(c))),
+                  ...baseOrder.filter((c) => silentTargets.has(targetKey(c))),
+                ];
 
           let matchedDecodedById: Record<string, ReturnType<typeof decodeSsm4SignalPayload>> | null =
             null;
           let matchedTarget: SubaruCanTargetPair | null = null;
           const isUds22 = cleanReq.startsWith("22");
+          const isF4Mirror = cleanReq.startsWith("22F4") && cleanReq.length === 6;
+          const useSingleFrame = singleFrameProvenReqs.has(cleanReq);
 
           for (const target of tryOrder) {
             if (liveStopRef.current) break;
-            const probeTarget = async () =>
+            const key = targetKey(target);
+            const canTryMode01 =
+              isF4Mirror && !target.nTaHex && (target.txHex === "7E0" || target.txHex === "7E1");
+            const probeMode01 = async () => {
+              const pidHex = cleanReq.slice(4);
+              const res01 = await session.sendUds(
+                "6",
+                target.txHex,
+                target.rxHex,
+                `01 ${pidHex}`,
+                false,
+                undefined,
+                { singleFrame: pidHex !== "34", timeoutMs: 1_500 },
+              );
+              if (res01.parsed.kind === "positive" && res01.parsed.payload.length >= 2) {
+                return {
+                  kind: "positive" as const,
+                  sid: 0x62,
+                  payload: [0xf4, ...res01.parsed.payload],
+                };
+              }
+              return res01.parsed;
+            };
+            const probeTarget = async (sf: boolean) =>
               session.sendUds(
                 "6",
                 target.txHex,
@@ -276,18 +359,34 @@ export function SubaruBlockDetailView({
                 group.reqSpaced,
                 false,
                 target.nTaHex,
+                { singleFrame: sf && !target.nTaHex, timeoutMs: 2_000 },
               );
 
             try {
-              let { parsed } = await probeTarget();
-              if (parsed.kind !== "positive" && isUds22 && !openedSessions.has(targetKey(target))) {
+              let parsed =
+                canTryMode01 && obd01FallbackReqs.has(`${key}:${cleanReq}`)
+                  ? await probeMode01()
+                  : (await probeTarget(useSingleFrame)).parsed;
+              if (parsed.kind !== "positive" && isUds22 && !triedSessions.has(key)) {
                 const openedNow = await openExtendedSessionOnce(target);
                 if (openedNow && !liveStopRef.current) {
-                  ({ parsed } = await probeTarget());
+                  ({ parsed } = await probeTarget(false));
+                }
+              }
+              if (parsed.kind !== "positive" && canTryMode01 && !liveStopRef.current) {
+                const fallbackParsed = await probeMode01();
+                if (fallbackParsed.kind === "positive") {
+                  obd01FallbackReqs.add(`${key}:${cleanReq}`);
+                  parsed = fallbackParsed;
                 }
               }
 
               if (parsed.kind === "positive") {
+                silentTargets.delete(key);
+                lastKeepAliveAt = Date.now();
+                if (!target.nTaHex && parsed.payload.length <= 6) {
+                  singleFrameProvenReqs.add(cleanReq);
+                }
                 const decodedMap: Record<string, ReturnType<typeof decodeSsm4SignalPayload>> = {};
                 let anyDecoded = false;
                 for (const sig of group.signals) {
@@ -300,14 +399,21 @@ export function SubaruBlockDetailView({
                   matchedTarget = target;
                   break;
                 }
+              } else if (parsed.kind === "negative") {
+                silentTargets.delete(key);
               }
             } catch {
-              if (isUds22 && !openedSessions.has(targetKey(target))) {
+              if (isUds22 && !triedSessions.has(key)) {
                 const openedNow = await openExtendedSessionOnce(target);
                 if (openedNow && !liveStopRef.current) {
                   try {
-                    const { parsed } = await probeTarget();
+                    const { parsed } = await probeTarget(false);
                     if (parsed.kind === "positive") {
+                      silentTargets.delete(key);
+                      lastKeepAliveAt = Date.now();
+                      if (!target.nTaHex && parsed.payload.length <= 6) {
+                        singleFrameProvenReqs.add(cleanReq);
+                      }
                       const decodedMap: Record<string, ReturnType<typeof decodeSsm4SignalPayload>> =
                         {};
                       let anyDecoded = false;
@@ -340,7 +446,6 @@ export function SubaruBlockDetailView({
                 text: decoded?.text ?? "—",
                 numeric: decoded?.numeric ?? null,
               };
-              numericRow[sig.id] = decoded?.numeric ?? null;
               if (decoded?.numeric != null && !Number.isNaN(decoded.numeric)) {
                 const prev = localMinMax.get(sig.id);
                 localMinMax.set(sig.id, {
@@ -353,7 +458,6 @@ export function SubaruBlockDetailView({
             resolvedTargetByReq.set(cleanReq, null);
             for (const sig of group.signals) {
               nextValues[sig.id] = { text: "—", numeric: null };
-              numericRow[sig.id] = null;
             }
           }
         }
@@ -366,8 +470,7 @@ export function SubaruBlockDetailView({
         );
         setLiveMinMax(Object.fromEntries(localMinMax.entries()));
         setLiveValues(nextValues);
-        setCsvSamples((prev) => [...prev, { t: Date.now(), values: numericRow }].slice(-120));
-        await new Promise((resolve) => setTimeout(resolve, 450));
+        await new Promise((resolve) => setTimeout(resolve, 25));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Сбой Data Monitor");
@@ -383,6 +486,7 @@ export function SubaruBlockDetailView({
             "10 01",
             false,
             activeTarget.nTaHex,
+            { singleFrame: !activeTarget.nTaHex, timeoutMs: 1_200 },
           );
         } catch {
           /* ignore */
@@ -391,34 +495,16 @@ export function SubaruBlockDetailView({
     }
   };
 
-  const downloadMonitorCsv = () => {
-    const header = ["time", ...pickedSignals.map((s) => s.nameRu || s.nameEn)];
-    const lines = [
-      header.map((c) => `"${c.replace(/"/g, '""')}"`).join(","),
-      ...csvSamples.map((sample) =>
-        [
-          new Date(sample.t).toISOString(),
-          ...pickedSignals.map((s) =>
-            sample.values[s.id] == null ? "" : String(sample.values[s.id]),
-          ),
-        ]
-          .map((c) => `"${String(c).replace(/"/g, '""')}"`)
-          .join(","),
-      ),
-    ];
-    const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `subaru-${system.abbr.toLowerCase()}-monitor.csv`;
-    link.click();
-    URL.revokeObjectURL(link.href);
-  };
-
   const readEcuInfo = async () => {
     if (!ready) return;
     setBusy(true);
     setError(null);
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
+    const candidates = getSubaruCandidateCanTargets(
+      system.txHex,
+      system.rxHex,
+      system.nTaHex,
+      vehicleContext,
+    );
     const opened = new Map<string, SubaruCanTargetPair>();
     const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
@@ -513,7 +599,12 @@ export function SubaruBlockDetailView({
     if (!ready || profile.customizeItems.length === 0) return;
     setBusy(true);
     setError(null);
-    const candidates = getSubaruCandidateCanTargets(system.txHex, system.rxHex, system.nTaHex);
+    const candidates = getSubaruCandidateCanTargets(
+      system.txHex,
+      system.rxHex,
+      system.nTaHex,
+      vehicleContext,
+    );
     const opened = new Map<string, SubaruCanTargetPair>();
     const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
@@ -824,62 +915,80 @@ export function SubaruBlockDetailView({
       )}
 
       {/* TAB 3: F3 Data Monitor */}
-      {activeTab === "data-monitor" && (
-        <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-bold text-gray-900">
-                F3 Data Monitor · Поток данных ({profile.signals.length} параметров)
-              </h4>
-              <p className="text-[11px] text-gray-500">
-                Отметьте до {MAX_LIVE} параметров и запустите Live-опрос.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!ready || pickedSignals.length === 0}
-                onClick={() => void toggleLiveMonitor()}
-                className={`rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-40 ${
-                  liveActive ? "bg-amber-600 hover:bg-amber-700" : "bg-emerald-600 hover:bg-emerald-700"
-                }`}
-              >
-                {liveActive ? "Стоп Live" : `Старт Live (${pickedSignals.length})`}
-              </button>
-              {csvSamples.length > 0 && (
+      {activeTab === "data-monitor" && (() => {
+        const monitorCards: LiveMetricCard[] = pickedSignals.map((sig) => {
+          const mm = liveMinMax[sig.id];
+          const fmtBound = (v: number) =>
+            sig.decimals > 0 ? v.toFixed(sig.decimals) : String(Math.round(v));
+          return {
+            id: sig.id,
+            label: sig.nameRu || sig.nameEn,
+            value: liveValues[sig.id]?.text ?? "—",
+            unit: sig.unit,
+            minText: mm ? fmtBound(mm.min) : null,
+            maxText: mm ? fmtBound(mm.max) : null,
+            highlight: liveActive,
+          };
+        });
+        return (
+          <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-sm font-bold text-gray-900">
+                    F3 Data Monitor · Поток данных ({profile.signals.length} параметров)
+                  </h4>
+                  {vehicle && (
+                    <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-700">
+                      {vehicle.modelCode}
+                      {modelYear ? ` · ${modelYear} MY` : ""}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-gray-500">
+                  Отметьте до {MAX_LIVE} параметров и запустите Live-опрос.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={downloadMonitorCsv}
-                  className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-800"
+                  disabled={!ready || pickedSignals.length === 0}
+                  onClick={() => void toggleLiveMonitor()}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-40 ${
+                    liveActive ? "bg-amber-600 hover:bg-amber-700" : "bg-emerald-600 hover:bg-emerald-700"
+                  }`}
                 >
-                  CSV ({csvSamples.length})
+                  {liveActive ? "Стоп Live" : `Старт Live (${pickedSignals.length})`}
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={pickedSignals.length === 0}
+                  onClick={() => setBigScreenOpen(true)}
+                  className="rounded-lg border border-gray-900 bg-gray-900 px-3 py-2 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+                >
+                  ⛶ Большой экран
+                </button>
+              </div>
             </div>
-          </div>
 
-          {liveStatusNote && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              {liveStatusNote}
-            </div>
-          )}
+            {liveStatusNote && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                {liveStatusNote}
+              </div>
+            )}
 
-          {pickedSignals.length > 0 && (
-            <LiveMetricCards
-              items={pickedSignals.map((sig) => {
-                const mm = liveMinMax[sig.id];
-                return {
-                  id: sig.id,
-                  label: sig.nameRu || sig.nameEn,
-                  value: liveValues[sig.id]?.text ?? "—",
-                  unit: sig.unit,
-                  minText: mm ? String(mm.min) : null,
-                  maxText: mm ? String(mm.max) : null,
-                  highlight: liveActive,
-                };
-              })}
+            {pickedSignals.length > 0 && <LiveMetricCards items={monitorCards} />}
+
+            <LiveBigScreenModal
+              open={bigScreenOpen}
+              onClose={() => setBigScreenOpen(false)}
+              title={`${system.abbr} · ${system.nameRu || system.nameEn}`}
+              subtitle="Data Monitor · Экран не гаснет"
+              items={monitorCards}
+              liveActive={liveActive}
+              canToggleLive={ready && pickedSignals.length > 0}
+              onToggleLive={() => void toggleLiveMonitor()}
             />
-          )}
 
           {profile.signals.length > 0 ? (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2">
@@ -955,7 +1064,8 @@ export function SubaruBlockDetailView({
             </p>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 4: F4 Active Test */}
       {activeTab === "active-test" && (

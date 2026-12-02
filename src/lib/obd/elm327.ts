@@ -200,17 +200,32 @@ export class Elm327Client {
     return this.sendPayload(command, timeoutMs);
   }
 
-  /** Live gauges: spaces on, headers off, previous OBD header. Does not reset the adapter. */
+  /** Live gauges: spaces on, headers off, hardware auto-receive filter on previous OBD header. */
   async useLiveProfile(): Promise<void> {
-    await this.runProfile(["ATE0", "ATL0", "ATS1", "ATH0", "ATAT2", `ATSP${this.obdProtocol}`]);
+    await this.runProfile([
+      "ATE0",
+      "ATL0",
+      "ATS1",
+      "ATH0",
+      `ATSP${this.obdProtocol}`,
+      "ATCAF1",
+      "ATAT1",
+      "ATST32",
+    ]);
+    try {
+      await this.sendCommand("ATFCSM0");
+    } catch {
+      /* automatic flow control is the default */
+    }
+    this.fcHeader = null;
+    // IMPORTANT: Never send ATCF000/ATCM000 after ATAR — on ELM327/vLinker that disables ATAR
+    // and floods the adapter with all broadcast CAN traffic on the 500 kbps bus.
     try {
       await this.sendCommand("ATAR");
     } catch {
       /* some clones have no receive filter */
     }
     this.rxHeader = null;
-    await this.sendCommand("ATCF000");
-    await this.sendCommand("ATCM000");
     await this.setCanHeader(this.obdTx);
   }
 
@@ -222,11 +237,9 @@ export class Elm327Client {
   /**
    * UDS / SSM. Headers off: a 3-nibble CAN id would shift `7F` off the byte grid.
    * Forget the cached header — ATSP can leave the adapter on 7DF while we still think it is 7E0.
-   * OBD live uses ATAT2, so a fast 010C teaches the adapter a few-millisecond timeout and the
-   * slower TCM `22` then comes back as NO DATA. ATAT0 makes ATSTFF the real timeout again.
-   * A 7DF DTC/live pass also leaves the receive mask on 7E8–7EF, which hides 7AB. Pass-all
-   * CF/CM is applied after ATSP because the protocol command restores that functional mask.
-   * ATAR drops ATCRA. On a vLinker that filter turns a real reply into NO DATA; ELM already accepts tx+8.
+   * Use ATAT1 (normal adaptive timing, NOT ATAT0 which waits the entire ATST after every single frame,
+   * and NOT ATAT2 which learns an overly tight timeout on fast engine replies) with ATST64 (400 ms max P2).
+   * ATAR restores clean hardware receive filtering before setCanHeader applies ATCRA<rx>.
    */
   async useUdsProfile(protocol: "6" | "7"): Promise<void> {
     await this.runProfile([
@@ -237,17 +250,15 @@ export class Elm327Client {
       "ATAL",
       `ATSP${protocol}`,
       "ATCAF1",
-      "ATAT0",
-      "ATSTFF",
+      "ATAT1",
+      "ATST64",
     ]);
     this.txHeader = null;
     this.fcHeader = null;
-    const zeros = protocol === "6" ? "000" : "00000000";
     try {
-      await this.sendCommand(`ATCF${zeros}`);
-      await this.sendCommand(`ATCM${zeros}`);
+      await this.sendCommand("ATFCSM0");
     } catch {
-      /* some clones have no CAN mask */
+      /* automatic flow control is the default */
     }
     try {
       await this.sendCommand("ATAR");
@@ -255,12 +266,6 @@ export class Elm327Client {
       /* some clones have no receive filter */
     }
     this.rxHeader = null;
-    try {
-      await this.sendCommand("ATFCSM0");
-    } catch {
-      /* automatic flow control is the default */
-    }
-    this.fcHeader = null;
   }
 
   async readSupplyVoltage(): Promise<number | null> {

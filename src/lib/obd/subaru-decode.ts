@@ -463,7 +463,7 @@ export function formatSubaruUserValue(
         return `${(dataBytes[0]! * 0.08).toFixed(2)} В`;
       }
       if (didHex === "1472") {
-        return `${dataBytes[0]!}%`;
+        return `${(dataBytes[0]! * 0.5).toFixed(1)}%`;
       }
       if (didHex === "1471") {
         return `${(dataBytes[0]! * 0.5 - 40).toFixed(1)} °C`;
@@ -476,23 +476,43 @@ export function formatSubaruUserValue(
         return `${(dataBytes[0]! << 8) | dataBytes[1]!} об/мин`;
       }
       if (dataBytes.length >= 2 && ["1139", "113A", "1141"].includes(didHex)) {
-        return `${(((dataBytes[0]! << 8) | dataBytes[1]!) / 512).toFixed(3)} МПа`;
+        return `${((((dataBytes[0]! << 8) | dataBytes[1]!) * 5) / 12800).toFixed(2)} МПа`;
       }
       if (dataBytes.length >= 2 && ["12B0", "12B1"].includes(didHex)) {
-        return `${(((dataBytes[0]! << 8) | dataBytes[1]!) * 0.001).toFixed(3)} МПа`;
+        return `${((((dataBytes[0]! << 8) | dataBytes[1]!) * 10) / 25600).toFixed(2)} МПа`;
       }
       if (dataBytes.length >= 2 && ["113D", "113E"].includes(didHex)) {
-        return `${(((dataBytes[0]! << 8) | dataBytes[1]!) / 4096).toFixed(3)}`;
+        return `${((((dataBytes[0]! << 8) | dataBytes[1]!) * 25) / 6400).toFixed(2)}`;
       }
       if (dataBytes.length >= 2 && ["1144", "1145", "113B", "113C", "12B2", "12B3", "12B4", "12B5"].includes(didHex)) {
         return `${(dataBytes[0]! << 8) | dataBytes[1]!} мА`;
       }
     }
+    if (dataBytes.length >= 1 && ["F405", "F40F", "F45C", "13EC"].includes(didHex)) {
+      return `${dataBytes[0]! - 40} °C`;
+    }
+    if (dataBytes.length >= 2 && didHex === "F40C") {
+      return `${Math.round(((dataBytes[0]! << 8) | dataBytes[1]!) / 4)} об/мин`;
+    }
+    if (dataBytes.length >= 1 && didHex === "F40D") {
+      return `${dataBytes[0]!} км/ч`;
+    }
+    if (dataBytes.length >= 2 && didHex === "F442") {
+      return `${(((dataBytes[0]! << 8) | dataBytes[1]!) / 1000).toFixed(2)} В`;
+    }
+    if (dataBytes.length >= 2 && didHex === "F423") {
+      return `${((dataBytes[0]! << 8) | dataBytes[1]!) * 10} кПа`;
+    }
     if (cleanTx === "7A2" && ["1297", "1298", "10CB", "10CC"].includes(didHex)) {
       const temp = decodeSubaruTemperatureBytes(dataBytes);
       if (temp) return formatSubaruTempText(temp);
     }
-    if (cleanTx === "7C4" && ["1221", "123D", "12AE"].includes(didHex)) {
+    if ((cleanTx === "7C4" || cleanTx === "777") && ["1221", "1226", "123D"].includes(didHex)) {
+      if (dataBytes.length >= 2) {
+        let s16 = (dataBytes[0]! << 8) | dataBytes[1]!;
+        if (s16 >= 0x8000) s16 -= 0x10000;
+        return `${(s16 / 100).toFixed(1)} °C`;
+      }
       const temp = decodeSubaruTemperatureBytes(dataBytes);
       if (temp) return formatSubaruTempText(temp);
     }

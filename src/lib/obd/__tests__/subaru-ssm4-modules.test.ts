@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleDtcReport } from "../obd-session";
-import { SSM4_FULL_SYSTEMS } from "../subaru-ssm4-catalog";
+import {
+  SSM4_FULL_SYSTEMS,
+  SSM4_SIGNALS,
+  decodeSsm4SignalPayload,
+} from "../subaru-ssm4-catalog";
 import {
   EXCLUDED_SUBARU_CODING_WORK_IDS,
   SUBARU_ALL_DTC_TARGETS,
@@ -238,5 +242,135 @@ describe("subaru-ssm4-modules", () => {
     expect(getSubaruCandidateCanTargets(pwd.txHex, pwd.rxHex, pwd.nTaHex)).toEqual([
       { txHex: "750", rxHex: "758", nTaHex: "90" },
     ]);
+  });
+
+  it("routes CAN targets and DTM profiles strictly by VIN / model / live scan (SSM4 VehicleSystem.xml)", () => {
+    // 1. Outback VI BT (SGP Gen2: EGI=7A2, TM=7A3, PRG=757, SEAT=754, SMTP=7C1, SMTC=7B4, AC=7C4, CCU=7D0)
+    const btCtx = { vin: "4S4BTANC1N3123456" };
+    expect(getSubaruCandidateCanTargets("7E0", "7E8", undefined, btCtx)[0]).toEqual({
+      txHex: "7A2",
+      rxHex: "7AA",
+    });
+    expect(getSubaruCandidateCanTargets("7E1", "7E9", undefined, btCtx)[0]).toEqual({
+      txHex: "7A3",
+      rxHex: "7AB",
+    });
+    expect(getSubaruCandidateCanTargets("757", "75F", undefined, btCtx)[0]).toEqual({
+      txHex: "757",
+      rxHex: "75F",
+    });
+    expect(getSubaruCandidateCanTargets("754", "75C", undefined, btCtx)[0]).toEqual({
+      txHex: "754",
+      rxHex: "75C",
+    });
+    expect(getSubaruCandidateCanTargets("7C1", "7C9", undefined, btCtx)[0]).toEqual({
+      txHex: "7C1",
+      rxHex: "7C9",
+    });
+
+    // 2. Forester V SK 2019 MY (SGP Gen1: EGI=7E0, TM=7E1, PRG=750:7D, SEAT=750:AB, SMT=751)
+    const skCtx = { vin: "JF1SK7LL5KG012345" };
+    expect(getSubaruCandidateCanTargets("7E0", "7E8", undefined, skCtx)[0]).toEqual({
+      txHex: "7E0",
+      rxHex: "7E8",
+    });
+    expect(getSubaruCandidateCanTargets("7E1", "7E9", undefined, skCtx)[0]).toEqual({
+      txHex: "7E1",
+      rxHex: "7E9",
+    });
+    expect(getSubaruCandidateCanTargets("757", "75F", undefined, skCtx)[0]).toEqual({
+      txHex: "750",
+      rxHex: "758",
+      nTaHex: "7D",
+    });
+    expect(getSubaruCandidateCanTargets("754", "75C", undefined, skCtx)[0]).toEqual({
+      txHex: "750",
+      rxHex: "758",
+      nTaHex: "AB",
+    });
+    expect(getSubaruCandidateCanTargets("7C1", "7C9", undefined, skCtx)[0]).toEqual({
+      txHex: "751",
+      rxHex: "759",
+    });
+
+    // 3. Outback V BS 2016 MY (Gen4: AC=777, MFD=7D5, SMT=751)
+    const bsCtx = { vin: "JF1BS9LC2GG012345" };
+    expect(getSubaruCandidateCanTargets("7C4", "7CC", undefined, bsCtx)[0]).toEqual({
+      txHex: "777",
+      rxHex: "77F",
+    });
+    expect(getSubaruCandidateCanTargets("7D0", "7D8", undefined, bsCtx)[0]).toEqual({
+      txHex: "7D5",
+      rxHex: "7DD",
+    });
+
+    // 4. BRZ II ZD8 2023 MY (PS=7A1, EGI=7A2)
+    const brzCtx = { vin: "JF1ZDBN11P8012345" };
+    expect(decodeSubaruVinInfo(brzCtx.vin)?.vehicle?.id).toBe("zd8-brz");
+    expect(getSubaruCandidateCanTargets("746", "74E", undefined, brzCtx)[0]).toEqual({
+      txHex: "7A1",
+      rxHex: "7A9",
+    });
+
+    // 5. Live scan `reportsByTx` promotes responding physical ECU ahead of static model guess
+    const overrideCtx = {
+      vin: "4S4BTANC1N3123456",
+      reportsByTx: {
+        "7E1": {
+          txHex: "7E1",
+          rxHex: "7E9",
+          title: "TM",
+          safetyCritical: false,
+          canSafeClear: true,
+          responded: true,
+          systemName: null,
+          partNumber: null,
+          diagVersion: null,
+          dtcs: [],
+          rawStatus: "",
+        },
+      },
+    };
+    expect(getSubaruCandidateCanTargets("7E1", "7E9", undefined, overrideCtx)[0]).toEqual({
+      txHex: "7E1",
+      rxHex: "7E9",
+    });
+
+    // 6. Engine (`sys-egi`) uses 100% UDS 0x22 DIDs from 12002_DTM.xml (compatible with 7A2 and 7E0)
+    const egi = getSubaruBlockProfile(SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-egi")!, btCtx);
+    expect(egi.signals.length).toBeGreaterThanOrEqual(40);
+    expect(egi.signals.every((s) => s.protocol === "uds-22")).toBe(true);
+
+    // 7. A/C (`sys-ac`) filters unsupported DIDs per chassis DTM (12401 vs 12404 vs 12405)
+    const acSys = SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-ac")!;
+    const acSj = getSubaruBlockProfile(acSys, { vin: "JF1SJ5LC5FG012345" });
+    const acBs = getSubaruBlockProfile(acSys, bsCtx);
+    const acBt = getSubaruBlockProfile(acSys, btCtx);
+    expect(acSj.signals.some((s) => s.addressOrDid === "1222")).toBe(false);
+    expect(acSj.signals.some((s) => s.addressOrDid === "1250")).toBe(false);
+    expect(acBs.signals.some((s) => s.addressOrDid === "1222")).toBe(true);
+    expect(acBs.signals.some((s) => s.addressOrDid === "1250")).toBe(false);
+    expect(acBt.signals.some((s) => s.addressOrDid === "1250")).toBe(true);
+
+    // 8. Keyless SMTP ($20xx) vs SMTC ($12xx/$13xx) & verified DTM scaling formulas
+    const smtp = getSubaruBlockProfile(SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-smtp")!);
+    const smtc = getSubaruBlockProfile(SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-smtc")!);
+    expect(smtp.signals.every((s) => s.addressOrDid.startsWith("20"))).toBe(true);
+    expect(smtc.signals.every((s) => /^1[23]/.test(s.addressOrDid))).toBe(true);
+
+    const socSig = SSM4_SIGNALS.find((s) => s.id === "tcm-batt-soc")!;
+    expect(decodeSsm4SignalPayload(socSig, [0x14, 0x72, 170])).toEqual({
+      text: "85.0",
+      numeric: 85,
+    });
+    const hgtSig = SSM4_SIGNALS.find((s) => s.id === "srh-front-height")!;
+    expect(decodeSsm4SignalPayload(hgtSig, [0x10, 0x21, 128])?.text).toBe("2.51");
+    const fscSpd = SSM4_SIGNALS.find((s) => s.id === "fsc-veh-speed")!;
+    expect(decodeSsm4SignalPayload(fscSpd, [0x10, 0x29, 0x03, 0x80])).toEqual({
+      text: "50.4",
+      numeric: 50.4,
+    });
+    const injPw = SSM4_SIGNALS.find((s) => s.id === "eng-uds-inj-pw")!;
+    expect(decodeSsm4SignalPayload(injPw, [0x10, 0xa3, 10])?.text).toBe("2.56");
   });
 });

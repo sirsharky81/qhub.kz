@@ -17,6 +17,7 @@ import {
   isSubaruTxSafeToClear,
   pickSubaruSystemReport,
   subaruTargetReportKey,
+  type SubaruVehicleContext,
 } from "@/lib/obd/subaru-ssm4-modules";
 import { parseUdsResponse } from "@/lib/obd/uds";
 import { SubaruAllFaultsView } from "./subaru/SubaruAllFaultsView";
@@ -82,6 +83,16 @@ export function SubaruSsmPanel({
     [selectedSystemId],
   );
 
+  const vehicleContext = useMemo<SubaruVehicleContext>(
+    () => ({
+      vehicleId: currentVehicle.id,
+      vin,
+      modelYear: vinDecoded?.modelYear ?? null,
+      reportsByTx,
+    }),
+    [currentVehicle.id, vin, vinDecoded?.modelYear, reportsByTx],
+  );
+
   useEffect(() => {
     return () => {
       stopScanRef.current = true;
@@ -103,9 +114,11 @@ export function SubaruSsmPanel({
     }
     for (const [tx, rx] of [
       ["7E0", "7E8"],
+      ["7A2", "7AA"],
       ["783", "78B"],
       ["752", "75A"],
       ["7E1", "7E9"],
+      ["7A3", "7AB"],
     ] as const) {
       try {
         const res = await session.sendUds("6", tx, rx, "22 F1 90", false);
@@ -234,7 +247,7 @@ export function SubaruSsmPanel({
     setBusy(true);
     setError(null);
     try {
-      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex);
+      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, vehicleContext);
       const scanTargets = candidatePairs.map((pair) => {
         const txNum = Number.parseInt(pair.txHex, 16);
         const rxNum = Number.parseInt(pair.rxHex, 16);
@@ -287,7 +300,7 @@ export function SubaruSsmPanel({
     setError(null);
     onActivity?.("clear");
     try {
-      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex);
+      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, vehicleContext);
       let clearedAny = false;
       let lastClearErr: unknown = null;
       for (const pair of candidatePairs) {
@@ -583,7 +596,7 @@ export function SubaruSsmPanel({
             busy={busy}
             setBusy={setBusy}
             setError={setError}
-            report={pickSubaruSystemReport(selectedSystem, reportsByTx)}
+            report={pickSubaruSystemReport(selectedSystem, reportsByTx, vehicleContext)}
             onScanSingle={(tx, rx, title, nTaHex) =>
               void handleScanSingle(tx, rx, title, nTaHex)
             }
@@ -592,10 +605,14 @@ export function SubaruSsmPanel({
             }
             onBackToList={() => setSelectedSystemId(null)}
             vin={vin}
+            vehicle={currentVehicle}
+            modelYear={vinDecoded?.modelYear ?? null}
+            vehicleContext={vehicleContext}
           />
         ) : (
           <SubaruBlockListView
             reportsByTx={reportsByTx}
+            vehicleContext={vehicleContext}
             onSelectBlock={(id) => setSelectedSystemId(id)}
           />
         )

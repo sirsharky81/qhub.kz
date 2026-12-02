@@ -9,10 +9,12 @@ import {
   pickSubaruSystemReport,
   type SubaruBlockProfile,
   type SubaruBlockScanStatus,
+  type SubaruVehicleContext,
 } from "@/lib/obd/subaru-ssm4-modules";
 
 interface Props {
   reportsByTx: Record<string, ModuleDtcReport>;
+  vehicleContext?: SubaruVehicleContext;
   onSelectBlock: (systemId: string) => void;
 }
 
@@ -34,11 +36,27 @@ const GROUP_OPTIONS: Array<{ id: "ALL" | Ssm4Group; label: string }> = [
   { id: "Body", label: "Body" },
 ];
 
-export function SubaruBlockListView({ reportsByTx, onSelectBlock }: Props) {
+export function SubaruBlockListView({ reportsByTx, vehicleContext, onSelectBlock }: Props) {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState<"ALL" | Ssm4Group>("ALL");
 
-  const profiles = useMemo(() => getAllSubaruBlockProfiles(), []);
+  const ccu7d0Ok = Boolean(vehicleContext?.reportsByTx?.["7D0"]?.responded);
+  const mfd7d5Ok = Boolean(vehicleContext?.reportsByTx?.["7D5"]?.responded);
+  const profiles = useMemo(
+    () =>
+      getAllSubaruBlockProfiles(
+        vehicleContext
+          ? {
+              vehicleId: vehicleContext.vehicleId,
+              vin: vehicleContext.vin,
+              modelYear: vehicleContext.modelYear,
+              reportsByTx: vehicleContext.reportsByTx,
+            }
+          : undefined,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vehicleContext?.vehicleId, vehicleContext?.vin, vehicleContext?.modelYear, ccu7d0Ok, mfd7d5Ok],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -95,7 +113,7 @@ export function SubaruBlockListView({ reportsByTx, onSelectBlock }: Props) {
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {filtered.map((profile: SubaruBlockProfile) => {
           const { system, activeTests, workSupport, customizeItems, signals } = profile;
-          const report = pickSubaruSystemReport(system, reportsByTx);
+          const report = pickSubaruSystemReport(system, reportsByTx, vehicleContext);
           const status = getSubaruBlockScanStatus(report);
           const badge = STATUS_DOT[status];
 

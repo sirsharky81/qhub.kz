@@ -18,6 +18,7 @@ import {
 } from "@/lib/obd/obd2";
 import { formatObdEnvironmentLines, probeObdEnvironment } from "@/lib/obd/obd-environment";
 import { obdTransportHint, useObdTransportKind } from "@/lib/obd/use-obd-transport";
+import { useScreenWakeLock } from "@/lib/obd/use-screen-wake-lock";
 import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import { useObdScroll } from "./ObdScrollContext";
@@ -26,6 +27,7 @@ import {
   BrandDiagPanel,
   type MitsubishiDiagView,
 } from "./BrandDiagPanel";
+import { LiveBigScreenModal } from "./LiveBigScreenModal";
 import { LiveMetricCards } from "./LiveMetricCards";
 
 type ToolTab = "obd" | "brand-diag" | "mitsubishi" | "can";
@@ -89,6 +91,7 @@ export default function ObdDiagClient({
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [pidNote, setPidNote] = useState<string | null>(null);
   const [poll, setPoll] = useState(false);
+  const [bigScreenOpen, setBigScreenOpen] = useState(false);
   const [linkLostTick, setLinkLostTick] = useState(0);
   const [envLines, setEnvLines] = useState<string[] | null>(null);
 
@@ -96,6 +99,10 @@ export default function ObdDiagClient({
   const pinnedRef = useRef<ReadonlySet<string>>(new Set());
 
   const { transport, ready: transportReady } = useObdTransportKind();
+
+  useScreenWakeLock(
+    (poll && phase === "vehicle" && tab === "obd" && obdSubTab === "live") || bigScreenOpen,
+  );
 
   useEffect(() => {
     if (!isMitsuMode) return;
@@ -183,7 +190,7 @@ export default function ObdDiagClient({
         } catch (e) {
           if (!cancelled) setError(formatBleFailure(e));
         }
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await new Promise((resolve) => setTimeout(resolve, 15));
       }
     };
     void tick();
@@ -298,9 +305,15 @@ export default function ObdDiagClient({
     });
 
   const togglePin = (pid: string) => {
-    setPinnedPids((prev) =>
-      prev.includes(pid) ? prev.filter((item) => item !== pid) : [...prev, pid],
-    );
+    setPinnedPids((prev) => {
+      const next = prev.includes(pid) ? prev.filter((item) => item !== pid) : [...prev, pid];
+      if (prev.length === 0 && next.length > 0) {
+        setOnlyPinned(true);
+      } else if (next.length === 0) {
+        setOnlyPinned(false);
+      }
+      return next;
+    });
   };
 
   const disconnect = () =>
@@ -317,6 +330,7 @@ export default function ObdDiagClient({
       setPids([]);
       setPidNote(null);
       setPoll(false);
+      setBigScreenOpen(false);
       setPhase("idle");
       minMaxRef.current.clear();
     });
@@ -457,9 +471,27 @@ export default function ObdDiagClient({
 
             {obdSubTab === "live" ? (
               <div className="flex flex-col gap-2.5">
-                <ActionButton disabled={busy || phase !== "vehicle"} onClick={() => setPoll((p) => !p)}>
-                  {poll ? "Остановить live-параметры" : "Запустить live-параметры"}
-                </ActionButton>
+                <div className="flex flex-wrap gap-2">
+                  <div className="min-w-[12rem] flex-1">
+                    <ActionButton
+                      disabled={busy || phase !== "vehicle"}
+                      onClick={() => setPoll((p) => !p)}
+                    >
+                      {poll ? "Остановить live-параметры" : "Запустить live-параметры"}
+                    </ActionButton>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pids.length === 0 && phase !== "vehicle"}
+                    onClick={() => {
+                      if (!poll && phase === "vehicle") setPoll(true);
+                      setBigScreenOpen(true);
+                    }}
+                    className="rounded-xl border border-gray-900 bg-gray-900 px-4 py-3 text-sm font-medium text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    ⛶ Большой экран
+                  </button>
+                </div>
 
                 {pids.length > 0 ? (
                   <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
@@ -476,13 +508,13 @@ export default function ObdDiagClient({
                             : "border-gray-300 text-gray-700"
                         }`}
                       >
-                        {onlyPinned ? "Показать все" : "Опрашивать только ★ (быстро)"}
+                        {onlyPinned ? `Только ★ (${pinnedPids.length}) · Показать все` : "Опрашивать только ★ (быстро)"}
                       </button>
                     ) : null}
                   </div>
                 ) : (
                   <p className="text-xs text-gray-500">
-                    Стандарт SAE J1979. Выберите нужные датчики звездой ★ для быстрого опроса 3–4 раза в секунду.
+                    Стандарт SAE J1979. Выберите нужные датчики звездой ★ для максимальной частоты обновления.
                   </p>
                 )}
 
@@ -495,6 +527,37 @@ export default function ObdDiagClient({
                 {pids.length > 0 ? (
                   <PidGrid pids={pids} pinned={pinnedPids} onTogglePin={togglePin} />
                 ) : null}
+
+                <LiveBigScreenModal
+                  open={bigScreenOpen}
+                  onClose={() => setBigScreenOpen(false)}
+                  title="OBD-II Live"
+                  subtitle="Монитор показателей · Экран не гаснет"
+                  items={pids.map((p) => ({
+                    id: p.pid,
+                    label: p.label,
+                    value: p.value,
+                    unit: p.unit,
+                    minText: p.minText,
+                    maxText: p.maxText,
+                    selected: pinnedPids.includes(p.pid),
+                    highlight: pinnedPids.includes(p.pid),
+                    onToggleSelect: () => togglePin(p.pid),
+                  }))}
+                  liveActive={poll && phase === "vehicle"}
+                  canToggleLive={!busy && phase === "vehicle"}
+                  onToggleLive={() => setPoll((p) => !p)}
+                  filterToggle={
+                    pinnedPids.length > 0
+                      ? {
+                          active: onlyPinned,
+                          labelActive: `★ Только выбранные (${pinnedPids.length})`,
+                          labelInactive: "Все датчики",
+                          onToggle: () => setOnlyPinned((v) => !v),
+                        }
+                      : null
+                  }
+                />
               </div>
             ) : obdSubTab === "dtc" ? (
               <div className="flex flex-col gap-2">

@@ -4,6 +4,7 @@ import {
   decodeFuelTrimPercent,
   explainEmptyPidReadings,
   formatMode01Request,
+  packSingleFrameMode01Batches,
   parseDtcsFromElmResponse,
   freezeFrameDtc,
   parseMode01Bundle,
@@ -135,6 +136,23 @@ describe("parseMode01Bundle", () => {
 describe("formatMode01Request", () => {
   it("asks ELM for a single ECU response", () => {
     expect(formatMode01Request([0x0c, 0x0d], 1)).toBe("010C0D 1");
+    expect(formatMode01Request([0x70], 0)).toBe("0170");
+  });
+
+  it("packs Mode 01 batches into <= 7 ISO-TP bytes (single CAN frame) and isolates solo PIDs", () => {
+    const picked = LIVE_PIDS.filter((p) =>
+      ["010C", "010D", "0104", "0111", "0149", "0187"].includes(p.pid),
+    );
+    const batches = packSingleFrameMode01Batches(picked);
+    for (const batch of batches) {
+      if (batch.length > 1) {
+        const totalBytes = 1 + batch.reduce((sum, d) => sum + 1 + d.bytes, 0);
+        expect(totalBytes).toBeLessThanOrEqual(7);
+        expect(batch.every((d) => !d.solo)).toBe(true);
+      }
+    }
+    const batch87 = batches.find((b) => b.some((d) => d.pid === "0187"));
+    expect(batch87).toHaveLength(1);
   });
 });
 
