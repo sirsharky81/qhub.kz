@@ -42,6 +42,18 @@ interface LiveTile {
   maxText: string | null;
 }
 
+function mergeLiveTiles(prev: LiveTile[], incoming: LiveTile[], partialUpdate: boolean): LiveTile[] {
+  if (!partialUpdate || prev.length === 0) return incoming;
+  const byPid = new Map(incoming.map((t) => [t.pid, t]));
+  const updated = prev.map((existing) => byPid.get(existing.pid) ?? existing);
+  for (const item of incoming) {
+    if (!prev.some((existing) => existing.pid === item.pid)) {
+      updated.push(item);
+    }
+  }
+  return updated;
+}
+
 const phaseLabels: Record<ObdConnectionPhase, string> = {
   idle: "Не подключено",
   adapter: "Адаптер подключён",
@@ -117,7 +129,7 @@ export default function ObdDiagClient({
   }, [onlyPinned, pinnedPids]);
 
   const obdScroll = useObdScroll();
-  const pendingLive = useRef<{ pids: LiveTile[]; note: string | null } | null>(null);
+  const pendingLive = useRef<{ pids: LiveTile[]; partial: boolean; note: string | null } | null>(null);
 
   useEffect(() => {
     if (!obdScroll) return;
@@ -125,7 +137,7 @@ export default function ObdDiagClient({
       const pending = pendingLive.current;
       pendingLive.current = null;
       if (!pending) return;
-      setPids(pending.pids);
+      setPids((prev) => mergeLiveTiles(prev, pending.pids, pending.partial));
       setPidNote(pending.note);
     });
   }, [obdScroll]);
@@ -151,12 +163,13 @@ export default function ObdDiagClient({
   useEffect(() => {
     if (!poll || phase !== "vehicle" || tab !== "obd") return;
     let cancelled = false;
+    let consecutiveTimeouts = 0;
     const tick = async () => {
-      while (!cancelled) {
+      while (!cancelled && sessionRef.current.phase === "vehicle") {
         try {
           const activeFilter = pinnedRef.current.size > 0 ? pinnedRef.current : undefined;
           const readings = await sessionRef.current.readLivePids(activeFilter);
-          if (cancelled) return;
+          if (cancelled || sessionRef.current.phase !== "vehicle") return;
           const tiles: LiveTile[] = readings.map((r) => {
             if (r.value != null && Number.isFinite(r.value)) {
               const prev = minMaxRef.current.get(r.def.pid);
@@ -175,22 +188,41 @@ export default function ObdDiagClient({
               maxText: stats ? formatPidValue(stats.max, r.def.digits) : null,
             };
           });
+          const hasValid = readings.some((r) => r.value != null);
+          const note = hasValid ? null : explainEmptyPidReadings(readings.map((r) => r.raw));
+          if (hasValid) {
+            consecutiveTimeouts = 0;
+          } else if (note && /не успел|Таймаут/i.test(note)) {
+            consecutiveTimeouts += 1;
+          }
+          const partial = Boolean(activeFilter && activeFilter.size > 0);
           const next = {
             pids: tiles,
-            note: readings.some((r) => r.value != null)
-              ? null
-              : explainEmptyPidReadings(readings.map((r) => r.raw)),
+            partial,
+            note,
           };
           if (obdScroll?.scrollingRef.current) {
             pendingLive.current = next;
           } else {
-            setPids(next.pids);
+            setPids((prev) => mergeLiveTiles(prev, next.pids, next.partial));
             setPidNote(next.note);
           }
+          if (consecutiveTimeouts >= 3) {
+            setPoll(false);
+            return;
+          }
         } catch (e) {
-          if (!cancelled) setError(formatBleFailure(e));
+          if (cancelled || (sessionRef.current.phase as ObdConnectionPhase) === "idle") return;
+          const msg = formatBleFailure(e);
+          if (/закрыто/i.test(msg)) return;
+          setError(msg);
+          consecutiveTimeouts += 1;
+          if (consecutiveTimeouts >= 3) {
+            setPoll(false);
+            return;
+          }
         }
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        await new Promise((resolve) => setTimeout(resolve, 35));
       }
     };
     void tick();
@@ -307,33 +339,38 @@ export default function ObdDiagClient({
   const togglePin = (pid: string) => {
     setPinnedPids((prev) => {
       const next = prev.includes(pid) ? prev.filter((item) => item !== pid) : [...prev, pid];
-      if (prev.length === 0 && next.length > 0) {
-        setOnlyPinned(true);
-      } else if (next.length === 0) {
+      if (next.length === 0) {
         setOnlyPinned(false);
       }
       return next;
     });
   };
 
-  const disconnect = () =>
-    run("Отключение", async () => {
-      await sessionRef.current.disconnect();
-      setAdapterLabel(null);
-      setElmVersion(null);
-      setSupplyVolts(null);
-      setDtcs([]);
-      setDtcChecked(false);
-      setReadiness(null);
-      setFreeze(null);
-      setIdentity(null);
-      setPids([]);
-      setPidNote(null);
-      setPoll(false);
-      setBigScreenOpen(false);
-      setPhase("idle");
-      minMaxRef.current.clear();
-    });
+  const disconnect = () => {
+    setPoll(false);
+    setBigScreenOpen(false);
+    setBusy(false);
+    setError(null);
+    setAdapterLabel(null);
+    setElmVersion(null);
+    setSupplyVolts(null);
+    setDtcs([]);
+    setDtcChecked(false);
+    setReadiness(null);
+    setFreeze(null);
+    setIdentity(null);
+    setPids([]);
+    setPidNote(null);
+    setPhase("idle");
+    minMaxRef.current.clear();
+    pushLog("✓ Отключено");
+    void sessionRef.current.disconnect();
+  };
+
+  const displayedPids =
+    onlyPinned && pinnedPids.length > 0
+      ? pids.filter((item) => pinnedPids.includes(item.pid))
+      : pids;
 
   return (
     <>
@@ -524,8 +561,8 @@ export default function ObdDiagClient({
                   </p>
                 ) : null}
 
-                {pids.length > 0 ? (
-                  <PidGrid pids={pids} pinned={pinnedPids} onTogglePin={togglePin} />
+                {displayedPids.length > 0 ? (
+                  <PidGrid pids={displayedPids} pinned={pinnedPids} onTogglePin={togglePin} />
                 ) : null}
 
                 <LiveBigScreenModal
@@ -533,7 +570,7 @@ export default function ObdDiagClient({
                   onClose={() => setBigScreenOpen(false)}
                   title="OBD-II Live"
                   subtitle="Монитор показателей · Экран не гаснет"
-                  items={pids.map((p) => ({
+                  items={displayedPids.map((p) => ({
                     id: p.pid,
                     label: p.label,
                     value: p.value,
@@ -658,9 +695,8 @@ function ConnectionPanel({
         </div>
         <button
           type="button"
-          disabled={busy}
           onClick={onDisconnect}
-          className="shrink-0 rounded-lg border border-gray-300 px-3 py-1.5 text-xs text-gray-800 disabled:opacity-40"
+          className="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-100"
         >
           Отключить
         </button>
@@ -698,9 +734,8 @@ function ConnectionPanel({
             </button>
             <button
               type="button"
-              disabled={busy}
               onClick={onDisconnect}
-              className="rounded-xl border border-gray-300 px-3 py-2.5 text-xs text-gray-700 disabled:opacity-40"
+              className="rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-xs font-medium text-gray-700 hover:bg-gray-100"
             >
               Отключить
             </button>

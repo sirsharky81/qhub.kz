@@ -1304,15 +1304,89 @@ describe("sendUds gate", () => {
     const mark = link.written.length;
     await session.sendUds("6", "7A3", "7AB", "22 10 D2", false, null, { singleFrame: true });
     const tail = link.written.slice(mark);
+    expect(tail).toContain("ATD");
     expect(tail).toContain("ATAT1");
     expect(tail).toContain("ATST64");
     expect(tail).toContain("ATAR");
+    expect(tail).toContain("ATCRA7AB");
     expect(tail).not.toContain("ATAT0");
     expect(tail).not.toContain("ATCM000");
     const headerAt = tail.indexOf("ATSH7A3");
     const payloadAt = tail.indexOf("2210D2 1");
     expect(headerAt).toBeGreaterThanOrEqual(0);
     expect(payloadAt).toBeGreaterThan(headerAt);
+  });
+
+  it("does not reset Subaru Central Gateway 763 with 1001 during DTC scan and wakes OBD line afterwards", async () => {
+    const link = new FakeLink();
+    let currentHeader = "";
+    const origWrite = link.writeLine.bind(link);
+    link.writeLine = async (line: string) => {
+      if (line.startsWith("ATSH")) {
+        currentHeader = line.slice(4);
+      }
+      if (line === "1902FF") {
+        link.written.push(line);
+        (link as unknown as { pending: string }).pending += "59 02 FF\r>";
+        return;
+      }
+      await origWrite(line);
+    };
+
+    const session = new ObdBleSession();
+    const s = session as unknown as { elm: Elm327Client; phase: string };
+    s.elm = new Elm327Client(link);
+    s.phase = "vehicle";
+
+    await session.scanAllModuleDtcs(
+      "6",
+      undefined,
+      undefined,
+      [
+        { tx: 0x7a3, rx: 0x7ab, title: "TCM", safetyCritical: false, canSafeClear: true },
+        { tx: 0x763, rx: 0x76b, title: "CGTW", safetyCritical: false, canSafeClear: true },
+      ],
+      "subaru",
+    );
+
+    expect(link.written).not.toContain("1001");
+    expect(link.written).toContain("0100 1");
+    expect(currentHeader).toBeTruthy();
+  });
+
+  it("disconnects immediately without hanging when BLE stopNotifications/disconnect stalls", async () => {
+    const link = new FakeLink();
+    link.disconnect = () => new Promise<void>(() => {});
+    const session = new ObdBleSession();
+    const s = session as unknown as { elm: Elm327Client; link: BleLink; phase: string };
+    s.link = link;
+    s.elm = new Elm327Client(link);
+    s.phase = "vehicle";
+
+    const started = Date.now();
+    await session.disconnect();
+    const elapsed = Date.now() - started;
+    expect(session.phase).toBe("idle");
+    expect(elapsed).toBeLessThan(1_000);
+  });
+
+  it("resyncs ELM prompt with bare CR after a command timeout", async () => {
+    const link = new FakeLink();
+    let dropNextReply = true;
+    const origWrite = link.writeLine.bind(link);
+    link.writeLine = async (line: string) => {
+      if (line === "010C 1" && dropNextReply) {
+        dropNextReply = false;
+        link.written.push(line);
+        // Simulate BLE dropping `\r` so ELM prints nothing (no `>`)
+        return;
+      }
+      await origWrite(line);
+    };
+    const elm = new Elm327Client(link);
+    await expect(elm.sendCommand("010C 1", 30)).rejects.toThrow(/Таймаут ELM/);
+    expect(link.written).toContain("");
+    await expect(elm.sendCommand("ATI", 500)).resolves.toContain("OK");
   });
 });
 

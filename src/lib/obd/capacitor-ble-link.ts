@@ -60,6 +60,7 @@ export class CapacitorBleLink implements BleLink {
 
   async connect(): Promise<void> {
     this.userClosed = false;
+    this.rx.resetAbort();
     await BleClient.connect(this.info.id, () => {
       this.notifyStarted = false;
       if (this.userClosed) return;
@@ -121,20 +122,27 @@ export class CapacitorBleLink implements BleLink {
 
   async disconnect(): Promise<void> {
     this.userClosed = true;
+    this.rx.abortPending();
     try {
       if (this.notifyStarted) {
-        await BleClient.stopNotifications(
-          this.info.id,
-          this.activeService,
-          this.activeNotify,
-        );
+        await Promise.race([
+          BleClient.stopNotifications(
+            this.info.id,
+            this.activeService,
+            this.activeNotify,
+          ),
+          new Promise<void>((resolve) => setTimeout(resolve, 300)),
+        ]);
       }
     } catch {
       /* ignore */
     }
     this.notifyStarted = false;
     try {
-      await BleClient.disconnect(this.info.id);
+      await Promise.race([
+        BleClient.disconnect(this.info.id),
+        new Promise<void>((resolve) => setTimeout(resolve, 400)),
+      ]);
     } catch {
       /* ignore */
     }

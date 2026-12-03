@@ -19,6 +19,7 @@ export class Elm327Client {
 
   constructor(private readonly link: BleLink) {}
 
+  private aborted = false;
   private monitoring = false;
   private monitorTimer: ReturnType<typeof setInterval> | null = null;
   private monitorTail = "";
@@ -29,9 +30,18 @@ export class Elm327Client {
     return this.monitoring;
   }
 
+  /** Immediately cancel queued operations and active CAN monitor on disconnect. */
+  abort(): void {
+    this.aborted = true;
+    this.abortMonitor();
+  }
+
   /** Serialize commands — ELM327 handles one conversation at a time. */
   private run<T>(fn: () => Promise<T>, allowDuringMonitor = false): Promise<T> {
     const task = async () => {
+      if (this.aborted) {
+        throw new Error("Соединение с адаптером закрыто");
+      }
       if (this.monitoring && !allowDuringMonitor) {
         throw new Error("Остановите CAN-монитор, затем повторите команду");
       }
@@ -53,7 +63,24 @@ export class Elm327Client {
     return this.run(async () => {
       this.link.discardInput();
       await this.link.writeLine(command);
-      return this.link.readUntilPrompt(timeoutMs, options);
+      try {
+        return await this.link.readUntilPrompt(timeoutMs, options);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "";
+        // If BLE UART dropped a trailing `\r`, flush the stuck ELM input line back to `>`
+        if (!this.aborted && /Таймаут ELM/i.test(msg)) {
+          try {
+            this.link.discardInput();
+            await this.link.writeLine("");
+            await this.link.readUntilPrompt(250, { allowBarePrompt: true, quietMs: 2 });
+          } catch {
+            /* best-effort prompt resync */
+          } finally {
+            this.link.discardInput();
+          }
+        }
+        throw error;
+      }
     });
   }
 
@@ -147,23 +174,25 @@ export class Elm327Client {
     }
     if (rxId != null && this.rxHeader !== rxId) {
       const rx = rxId.toString(16).padStart(3, "0").toUpperCase();
-      // vLinker keeps the previous ATCRA until ATAR. A second ATCRA alone is ignored,
-      // so the TCM reply on 7AB/7E9 is dropped after a scan that last listened to another ECU.
-      if (this.rxHeader != null) {
-        try {
-          await this.sendCommand("ATAR");
-        } catch {
-          /* some clones have no receive filter */
-        }
-        this.rxHeader = null;
-      }
+      // Always send ATAR right before ATCRA<rx>: vLinker ignores a new ATCRA if a prior
+      // receive filter was latched, dropping TCM replies on 7AB/7E9 after multi-ECU scans.
       try {
-        await this.sendCommand(`ATCRA${rx}`);
-        this.rxHeader = rxId;
+        await this.sendCommand("ATAR");
+      } catch {
+        /* some clones have no receive filter */
+      }
+      this.rxHeader = null;
+      try {
+        const craOut = await this.sendCommand(`ATCRA${rx}`);
+        if (!/\?/.test(craOut)) {
+          this.rxHeader = rxId;
+        }
       } catch {
         try {
-          await this.sendCommand(`ATCP${rx}`);
-          this.rxHeader = rxId;
+          const cpOut = await this.sendCommand(`ATCP${rx}`);
+          if (!/\?/.test(cpOut)) {
+            this.rxHeader = rxId;
+          }
         } catch {
           /* Some clones ignore RX filter */
         }
@@ -203,6 +232,7 @@ export class Elm327Client {
   /** Live gauges: spaces on, headers off, hardware auto-receive filter on previous OBD header. */
   async useLiveProfile(): Promise<void> {
     await this.runProfile([
+      "ATD",
       "ATE0",
       "ATL0",
       "ATS1",
@@ -231,18 +261,17 @@ export class Elm327Client {
 
   /** Raw CAN monitor. Headers on, spaces off, no ISO-TP formatting. */
   async useMonitorProfile(protocol: "6" | "7"): Promise<void> {
-    await this.runProfile(["ATE0", "ATL0", "ATH1", "ATS0", `ATSP${protocol}`, "ATCAF0", "ATD1"]);
+    await this.runProfile(["ATD", "ATE0", "ATL0", "ATH1", "ATS0", `ATSP${protocol}`, "ATCAF0", "ATD1"]);
   }
 
   /**
    * UDS / SSM. Headers off: a 3-nibble CAN id would shift `7F` off the byte grid.
-   * Forget the cached header — ATSP can leave the adapter on 7DF while we still think it is 7E0.
-   * Use ATAT1 (normal adaptive timing, NOT ATAT0 which waits the entire ATST after every single frame,
-   * and NOT ATAT2 which learns an overly tight timeout on fast engine replies) with ATST64 (400 ms max P2).
-   * ATAR restores clean hardware receive filtering before setCanHeader applies ATCRA<rx>.
+   * `ATD` resets all ELM/STN CAN acceptance filters (`ATCRA`/`ATCF`/`ATCM`), `ATCEA`,
+   * and custom flow-control (`ATFCSM`/`ATFCSH`) back to clean power-on state before configuring ISO-TP.
    */
   async useUdsProfile(protocol: "6" | "7"): Promise<void> {
     await this.runProfile([
+      "ATD",
       "ATE0",
       "ATL0",
       "ATH0",
@@ -255,6 +284,7 @@ export class Elm327Client {
     ]);
     this.txHeader = null;
     this.fcHeader = null;
+    this.extAddrHex = null;
     try {
       await this.sendCommand("ATFCSM0");
     } catch {

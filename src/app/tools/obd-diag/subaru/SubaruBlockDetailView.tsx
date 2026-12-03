@@ -136,6 +136,13 @@ export function SubaruBlockDetailView({
   }, [system.id, profile.signals]);
 
   useEffect(() => {
+    if (!ready) {
+      liveStopRef.current = true;
+      setLiveActive(false);
+    }
+  }, [ready]);
+
+  useEffect(() => {
     return () => {
       liveStopRef.current = true;
     };
@@ -246,6 +253,8 @@ export function SubaruBlockDetailView({
       }
     };
 
+    const isSessionIdle = () => session.phase === "idle";
+
     try {
       if (system.txHex.trim().toUpperCase() === "787") {
         await session.prepareSubaruGateway();
@@ -254,8 +263,10 @@ export function SubaruBlockDetailView({
       let preferredTarget = candidates[0]!;
       const resolvedTargetByReq = new Map<string, SubaruCanTargetPair | null>();
       let passCount = 0;
+      let recoveredChannelOnce = false;
+      let consecutiveSilentPasses = 0;
 
-      while (!liveStopRef.current) {
+      while (!liveStopRef.current && !isSessionIdle()) {
         passCount++;
         const nextValues: Record<string, { text: string; numeric: number | null }> = {};
         let positiveCount = 0;
@@ -462,7 +473,28 @@ export function SubaruBlockDetailView({
           }
         }
 
-        if (liveStopRef.current) break;
+        if (liveStopRef.current || isSessionIdle()) break;
+
+        if (positiveCount === 0 && !recoveredChannelOnce) {
+          recoveredChannelOnce = true;
+          triedSessions.clear();
+          silentTargets.clear();
+          resolvedTargetByReq.clear();
+          preferredTarget = candidates[0]!;
+          try {
+            await session.recoverUdsChannel("6");
+            continue;
+          } catch {
+            /* proceed to show status note */
+          }
+        }
+
+        if (positiveCount > 0) {
+          consecutiveSilentPasses = 0;
+        } else {
+          consecutiveSilentPasses++;
+        }
+
         setLiveStatusNote(
           positiveCount === 0
             ? "Блок не ответил на выбранные параметры (проверьте зажигание IG ON и условия работы)."
@@ -470,26 +502,35 @@ export function SubaruBlockDetailView({
         );
         setLiveMinMax(Object.fromEntries(localMinMax.entries()));
         setLiveValues(nextValues);
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (consecutiveSilentPasses >= 3) {
+          liveStopRef.current = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Сбой Data Monitor");
+      if (!isSessionIdle()) {
+        setError(err instanceof Error ? err.message : "Сбой Data Monitor");
+      }
     } finally {
       liveStopRef.current = true;
       setLiveActive(false);
-      for (const activeTarget of openedSessions.values()) {
-        try {
-          await session.sendUds(
-            "6",
-            activeTarget.txHex,
-            activeTarget.rxHex,
-            "10 01",
-            false,
-            activeTarget.nTaHex,
-            { singleFrame: !activeTarget.nTaHex, timeoutMs: 1_200 },
-          );
-        } catch {
-          /* ignore */
+      if (!isSessionIdle()) {
+        for (const activeTarget of openedSessions.values()) {
+          if (activeTarget.txHex === "763" || activeTarget.txHex === "750") continue;
+          try {
+            await session.sendUds(
+              "6",
+              activeTarget.txHex,
+              activeTarget.rxHex,
+              "10 01",
+              false,
+              activeTarget.nTaHex,
+              { singleFrame: !activeTarget.nTaHex, timeoutMs: 1_200 },
+            );
+          } catch {
+            /* ignore */
+          }
         }
       }
     }

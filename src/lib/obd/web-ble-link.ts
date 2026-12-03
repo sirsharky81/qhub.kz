@@ -179,6 +179,7 @@ export class WebBleLink implements BleLink {
 
   async connect(): Promise<void> {
     this.userClosed = false;
+    this.rx.resetAbort();
     try {
       await this.openSerial();
       cachedActiveDevice = this.device;
@@ -200,22 +201,39 @@ export class WebBleLink implements BleLink {
 
   async disconnect(): Promise<void> {
     this.userClosed = true;
+    this.rx.abortPending();
     if (cachedActiveDevice === this.device) {
       cachedActiveDevice = null;
     }
-    this.device?.removeEventListener?.("gattserverdisconnected", this.onGattLost);
-    if (this.notifyChar && this.onNotify) {
-      this.notifyChar.removeEventListener("characteristicvaluechanged", this.onNotify);
-      try {
-        await this.notifyChar.stopNotifications();
-      } catch {
-        /* already stopped */
-      }
+    if (cachedBluetoothDevice === this.device) {
+      cachedBluetoothDevice = null;
     }
+    const dev = this.device;
+    const notify = this.notifyChar;
+    const onNotify = this.onNotify;
     this.notifyChar = null;
     this.writeChar = null;
-    this.device?.gatt?.disconnect();
+    this.onNotify = null;
     this.device = null;
+
+    dev?.removeEventListener?.("gattserverdisconnected", this.onGattLost);
+    if (notify && onNotify) {
+      notify.removeEventListener("characteristicvaluechanged", onNotify);
+      try {
+        // Bound stopNotifications() so a wedged GATT operation on Chrome/Bluefy never blocks disconnect
+        await Promise.race([
+          notify.stopNotifications(),
+          new Promise<void>((resolve) => setTimeout(resolve, 250)),
+        ]);
+      } catch {
+        /* already stopped or GATT busy */
+      }
+    }
+    try {
+      dev?.gatt?.disconnect();
+    } catch {
+      /* ignore */
+    }
   }
 
   async writeLine(line: string): Promise<void> {

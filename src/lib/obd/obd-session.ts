@@ -1832,7 +1832,7 @@ export class ObdBleSession {
           }
         }
 
-        if (!kwpSessionOpened) {
+        if (!kwpSessionOpened && onlyBrand !== "subaru") {
           try {
             const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex);
             const p10 = parseUdsResponse(raw10, 0x10);
@@ -1879,12 +1879,26 @@ export class ObdBleSession {
           }
         }
 
-        // Try reading UDS 19 02 FF when the module answered in UDS or when KWP 18 00 was not supported
+        // Try reading UDS 19 02 FF directly (on Subaru SGP ECUs 19 02 works in DefaultSession without
+        // churning 10 03 / 10 01 on TCM 7A3 or Central Gateway 763; only escalate to 10 03 on NRC).
         let uds19ReadPositive = false;
         if (!kwpReadPositive && (responded || target.mode03Fallback || !allowMitsubishiKwp)) {
           try {
-            const raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
-            const p19 = parseUdsResponse(raw19, 0x19);
+            let raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
+            let p19 = parseUdsResponse(raw19, 0x19);
+            if (p19.kind === "negative" && onlyBrand === "subaru" && !sessionOpened) {
+              try {
+                const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex);
+                const p10 = parseUdsResponse(raw10, 0x10);
+                if (p10.kind === "positive") {
+                  sessionOpened = true;
+                  raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
+                  p19 = parseUdsResponse(raw19, 0x19);
+                }
+              } catch {
+                /* ignore */
+              }
+            }
             if (p19.kind === "positive") {
               responded = true;
               uds19ReadPositive = true;
@@ -2068,7 +2082,7 @@ export class ObdBleSession {
               /* ignore */
             }
           }
-          if (sessionOpened) {
+          if (sessionOpened && target.tx !== 0x763 && target.tx !== 0x750) {
             try {
               await this.udsExchange(target.tx, target.rx, "1001", 700, target.nTaHex);
             } catch {
@@ -2102,13 +2116,25 @@ export class ObdBleSession {
         onProgress?.(`Проверен ${visibleTitle}`, [...out]);
       }
     } finally {
-      try {
-        await this.elm!.sendCommand("ATSTFF");
-      } catch {
-        /* ignore */
+      if (this.elm) {
+        if (this.phase === "vehicle") {
+          try {
+            // Re-establish clean OBD/PT-CAN routing (identical to OBD2 Live -> Data Monitor)
+            // so vLinker CAN filters and SGP Central Gateway never drop TCM 7A3/7AB replies.
+            await this.elm.useLiveProfile();
+            this.lineMode = "obd";
+            await this.elm.obdMode("0100 1", 1_200);
+          } catch {
+            /* ignore */
+          }
+        } else {
+          try {
+            await this.elm.sendCommand("ATSTFF");
+          } catch {
+            /* ignore */
+          }
+        }
       }
-      // ATST64 plus a receive filter aimed at the last ECU would make the next
-      // Data Monitor (7A3/7AB or 7E1/7E9) time out as "блок не ответил".
       this.udsProfileStale = true;
     }
 
@@ -2178,16 +2204,19 @@ export class ObdBleSession {
       }
       throw new Error(`Блок ${cleanTx} не подтвердил сброс ошибок.`);
     } finally {
-      try {
-        await this.udsExchange(txNum, rxNum, "1001", 800, nTaHex);
-      } catch {
-        /* ignore */
+      if (txNum !== 0x763 && txNum !== 0x750) {
+        try {
+          await this.udsExchange(txNum, rxNum, "1001", 800, nTaHex);
+        } catch {
+          /* ignore */
+        }
       }
       try {
         await this.udsExchange(txNum, rxNum, "1081", 800, nTaHex);
       } catch {
         /* ignore */
       }
+      this.udsProfileStale = true;
     }
   }
 
@@ -2403,20 +2432,36 @@ export class ObdBleSession {
     return out;
   }
 
+  /**
+   * Re-initializes ELM/vLinker CAN filters via `ATD` + OBD `0100` wake + clean UDS profile
+   * when an ECU (e.g. Subaru SGP TCM `7A3`/`7E1`) fails to answer after another procedure.
+   */
+  async recoverUdsChannel(protocol: CanProtocol = "6"): Promise<void> {
+    this.requireAdapter();
+    await this.waitLeave();
+    if (this.elm!.isMonitoring) await this.elm!.stopMonitor();
+    if (this.phase === "vehicle") {
+      try {
+        await this.elm!.useLiveProfile();
+        this.lineMode = "obd";
+        await this.elm!.obdMode("0100 1", 1_200);
+      } catch {
+        /* ignore */
+      }
+    }
+    await this.elm!.useUdsProfile(protocol);
+    this.lineMode = "uds";
+    this.canProtocol = protocol;
+    this.udsProfileStale = false;
+  }
+
   async disconnect(): Promise<void> {
-    try {
-      if (this.elm?.isMonitoring) await this.elm.stopMonitor();
-    } catch {
-      this.elm?.abortMonitor();
-    }
-    try {
-      await this.link?.disconnect();
-    } catch {
-      /* ignore */
-    }
+    const elm = this.elm;
+    const link = this.link;
     this.link = null;
     this.elm = null;
     this.elmIdentity = null;
+    this.leavePromise = null;
     this.bitmaps.clear();
     this.readingCache.clear();
     this.unsupportedPids.clear();
@@ -2427,6 +2472,20 @@ export class ObdBleSession {
     this.udsProfileStale = false;
     this.canProtocol = null;
     this.phase = "idle";
+
+    // Immediately abort any in-flight or queued ELM commands without waiting on BLE timeouts
+    elm?.abort();
+    if (link) {
+      link.setDisconnectListener(null);
+      try {
+        await Promise.race([
+          link.disconnect(),
+          new Promise<void>((resolve) => setTimeout(resolve, 600)),
+        ]);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   private bindLost(link: BleLink): void {

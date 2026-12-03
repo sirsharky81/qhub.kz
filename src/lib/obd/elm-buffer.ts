@@ -2,6 +2,7 @@
 export class ElmRxBuffer {
   private text = "";
   private listeners = new Set<() => void>();
+  private aborted = false;
 
   appendChunk(chunk: string): void {
     this.text += chunk;
@@ -14,6 +15,24 @@ export class ElmRxBuffer {
 
   clear(): void {
     this.text = "";
+  }
+
+  resetAbort(): void {
+    this.aborted = false;
+  }
+
+  abortPending(): void {
+    this.aborted = true;
+    this.text = "";
+    if (this.listeners.size > 0) {
+      for (const listener of [...this.listeners]) {
+        listener();
+      }
+    }
+  }
+
+  get isAborted(): boolean {
+    return this.aborted;
   }
 
   snapshot(): string {
@@ -32,7 +51,7 @@ export class ElmRxBuffer {
   }
 
   waitForChunkOrTimeout(ms: number): Promise<void> {
-    if (this.hasPrompt()) return Promise.resolve();
+    if (this.aborted || this.hasPrompt()) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -43,7 +62,7 @@ export class ElmRxBuffer {
         resolve();
       };
       const onChunk = () => {
-        if (this.hasPrompt()) done();
+        if (this.aborted || this.hasPrompt()) done();
       };
       const timer = setTimeout(done, ms);
       this.listeners.add(onChunk);
@@ -72,15 +91,23 @@ export async function readElmUntilQuietPrompt(
   options?: { quietMs?: number; allowBarePrompt?: boolean },
 ): Promise<string> {
   const started = Date.now();
-  // ELM327 prints `>` strictly as the final byte of a response; waiting 25ms after `>`
-  // added ~30ms of dead timer latency to every AT/OBD/UDS command.
-  const quietMs = options?.quietMs ?? 0;
+  // Short 6ms settle pause yields out of the BLE GATT notification callback and lets
+  // vLinker's UART bridge finish shifting `\r>` before the next GATT write arrives.
   const allowBarePrompt = options?.allowBarePrompt ?? false;
+  const quietMs = options?.quietMs ?? (allowBarePrompt ? 2 : 6);
 
   while (Date.now() - started < timeoutMs) {
+    if (buffer.isAborted) {
+      buffer.clear();
+      throw new Error("Соединение с адаптером закрыто");
+    }
     if (!buffer.hasPrompt()) {
       const remaining = Math.max(5, Math.min(25, timeoutMs - (Date.now() - started)));
       await buffer.waitForChunkOrTimeout(remaining);
+      if (buffer.isAborted) {
+        buffer.clear();
+        throw new Error("Соединение с адаптером закрыто");
+      }
       if (!buffer.hasPrompt()) continue;
     }
 

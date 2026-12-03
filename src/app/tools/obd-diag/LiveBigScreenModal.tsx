@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useScreenWakeLock } from "@/lib/obd/use-screen-wake-lock";
 import type { LiveMetricCard } from "./LiveMetricCards";
 
@@ -22,9 +23,15 @@ interface LiveBigScreenModalProps {
   } | null;
 }
 
+function isCompactNumericValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "—" || trimmed === "-") return true;
+  return /^[-+]?\d+(?:[.,]\d+)?$/.test(trimmed);
+}
+
 function gridLayoutForCount(count: number): {
   gridClass: string;
-  valueClass: string;
+  fillViewport: boolean;
   labelClass: string;
   unitClass: string;
   cardPadding: string;
@@ -32,46 +39,53 @@ function gridLayoutForCount(count: number): {
   if (count <= 2) {
     return {
       gridClass: "grid-cols-1 sm:grid-cols-2",
-      valueClass: "text-6xl sm:text-7xl lg:text-8xl",
+      fillViewport: true,
       labelClass: "text-sm sm:text-base",
-      unitClass: "text-xl sm:text-2xl",
-      cardPadding: "p-5 sm:p-7",
+      unitClass: "text-lg sm:text-2xl",
+      cardPadding: "p-4 sm:p-6",
     };
   }
   if (count <= 4) {
     return {
-      gridClass: "grid-cols-1 sm:grid-cols-2",
-      valueClass: "text-5xl sm:text-6xl lg:text-7xl",
+      gridClass: "grid-cols-2",
+      fillViewport: true,
       labelClass: "text-xs sm:text-sm",
-      unitClass: "text-lg sm:text-xl",
-      cardPadding: "p-4 sm:p-6",
+      unitClass: "text-sm sm:text-xl",
+      cardPadding: "p-3.5 sm:p-5",
     };
   }
   if (count <= 6) {
     return {
-      gridClass: "grid-cols-2 lg:grid-cols-3",
-      valueClass: "text-4xl sm:text-5xl lg:text-6xl",
+      gridClass: "grid-cols-2 sm:grid-cols-3",
+      fillViewport: true,
       labelClass: "text-xs sm:text-sm",
-      unitClass: "text-base sm:text-lg",
-      cardPadding: "p-3.5 sm:p-5",
-    };
-  }
-  if (count <= 12) {
-    return {
-      gridClass: "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4",
-      valueClass: "text-3xl sm:text-4xl lg:text-5xl",
-      labelClass: "text-xs",
-      unitClass: "text-sm sm:text-base",
+      unitClass: "text-xs sm:text-lg",
       cardPadding: "p-3 sm:p-4",
     };
   }
   return {
-    gridClass: "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5",
-    valueClass: "text-2xl sm:text-3xl lg:text-4xl",
+    gridClass: "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4",
+    fillViewport: false,
     labelClass: "text-[11px] sm:text-xs",
     unitClass: "text-xs sm:text-sm",
-    cardPadding: "p-2.5 sm:p-3.5",
+    cardPadding: "p-3 sm:p-3.5",
   };
+}
+
+function valueSizeClass(value: string, count: number): string {
+  const trimmed = value.trim();
+  const numeric = isCompactNumericValue(trimmed);
+  if (!numeric) {
+    if (trimmed.length > 16) return "text-sm sm:text-base leading-snug break-words";
+    return "text-base sm:text-xl leading-snug break-words";
+  }
+  if (trimmed.length >= 8) {
+    return count <= 4 ? "text-2xl sm:text-4xl" : "text-xl sm:text-2xl";
+  }
+  if (count <= 2) return "text-5xl sm:text-7xl lg:text-8xl";
+  if (count <= 4) return "text-3xl sm:text-5xl lg:text-6xl";
+  if (count <= 6) return "text-2xl sm:text-4xl lg:text-5xl";
+  return "text-2xl sm:text-3xl lg:text-4xl";
 }
 
 export function LiveBigScreenModal({
@@ -86,12 +100,14 @@ export function LiveBigScreenModal({
   filterToggle,
 }: LiveBigScreenModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [mounted, setMounted] = useState(false);
   const [isBrowserFs, setIsBrowserFs] = useState(false);
   const [fsSupported, setFsSupported] = useState(false);
 
   useScreenWakeLock(open);
 
   useEffect(() => {
+    setMounted(true);
     if (typeof document === "undefined") return;
     setFsSupported(Boolean(document.fullscreenEnabled));
     const onFsChange = () => {
@@ -120,10 +136,9 @@ export function LiveBigScreenModal({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || !mounted || typeof document === "undefined") return null;
 
   const toggleBrowserFullscreen = async () => {
-    if (typeof document === "undefined") return;
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
@@ -136,7 +151,7 @@ export function LiveBigScreenModal({
   };
 
   const handleClose = () => {
-    if (typeof document !== "undefined" && document.fullscreenElement) {
+    if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
     onClose();
@@ -144,19 +159,22 @@ export function LiveBigScreenModal({
 
   const layout = gridLayoutForCount(items.length);
 
-  return (
+  return createPortal(
     <div
       ref={containerRef}
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-white select-none"
+      className="fixed inset-0 z-[9999] flex h-[100dvh] max-h-[100dvh] w-screen flex-col overflow-hidden bg-slate-950 text-white select-none"
+      style={{
+        paddingTop: "env(safe-area-inset-top)",
+      }}
     >
       {/* Compact top cockpit bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-3 py-2.5 sm:px-5">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2.5 sm:px-5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${
               liveActive
                 ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
                 : "bg-slate-800 text-slate-400"
@@ -172,17 +190,17 @@ export function LiveBigScreenModal({
           <div className="min-w-0">
             <div className="truncate text-sm font-bold text-white sm:text-base">{title}</div>
             {subtitle ? (
-              <div className="truncate text-[11px] text-slate-400">{subtitle}</div>
+              <div className="hidden truncate text-[11px] text-slate-400 sm:block">{subtitle}</div>
             ) : null}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2">
           {filterToggle ? (
             <button
               type="button"
               onClick={filterToggle.onToggle}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                 filterToggle.active
                   ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-200"
                   : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
@@ -197,7 +215,7 @@ export function LiveBigScreenModal({
               type="button"
               disabled={!canToggleLive && !liveActive}
               onClick={onToggleLive}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold text-white transition disabled:opacity-40 ${
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold text-white transition disabled:opacity-40 ${
                 liveActive
                   ? "bg-amber-600 hover:bg-amber-500"
                   : "bg-emerald-600 hover:bg-emerald-500"
@@ -211,9 +229,9 @@ export function LiveBigScreenModal({
             <button
               type="button"
               onClick={() => void toggleBrowserFullscreen()}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="hidden rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 sm:inline-flex"
             >
-              {isBrowserFs ? "Окно" : "⛶ Полный экран"}
+              {isBrowserFs ? "Окно" : "⛶ Экран"}
             </button>
           ) : null}
 
@@ -227,21 +245,31 @@ export function LiveBigScreenModal({
         </div>
       </header>
 
-      {/* Main gauge grid */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+      {/* Scrollable gauge viewport: fits up to 6 cards cleanly in view, scrolls vertically when more */}
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y px-3 py-3 sm:px-5 sm:py-4"
+        style={{
+          WebkitOverflowScrolling: "touch",
+          paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+          paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
+          paddingRight: "max(0.75rem, env(safe-area-inset-right))",
+        }}
+      >
         {items.length === 0 ? (
           <div className="flex h-full items-center justify-center text-sm text-slate-400">
             Нет выбранных параметров для отображения.
           </div>
         ) : (
           <ul
-            className={`grid min-h-full auto-rows-fr gap-2.5 sm:gap-4 ${layout.gridClass}`}
+            className={`grid gap-2.5 sm:gap-3.5 ${layout.gridClass} ${
+              layout.fillViewport ? "min-h-full auto-rows-fr" : "auto-rows-auto"
+            }`}
           >
             {items.map((item) => (
               <li
                 key={item.id}
                 onClick={item.onToggleSelect}
-                className={`flex flex-col justify-between rounded-2xl border ${layout.cardPadding} ${
+                className={`flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border ${layout.cardPadding} ${
                   item.onToggleSelect ? "cursor-pointer" : ""
                 } ${
                   item.selected
@@ -249,9 +277,9 @@ export function LiveBigScreenModal({
                     : "border-slate-800 bg-slate-900/80"
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-start justify-between gap-1.5">
                   <span
-                    className={`line-clamp-2 font-medium leading-snug text-slate-300 ${layout.labelClass}`}
+                    className={`min-w-0 line-clamp-2 font-medium leading-snug text-slate-300 ${layout.labelClass}`}
                   >
                     {item.label}
                   </span>
@@ -260,20 +288,23 @@ export function LiveBigScreenModal({
                   ) : null}
                 </div>
 
-                <div className="my-2 flex items-baseline gap-2">
+                <div className="my-1.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 sm:my-2">
                   <span
-                    className={`font-bold tracking-tight tabular-nums text-white ${layout.valueClass}`}
+                    className={`min-w-0 font-bold tracking-tight tabular-nums text-white ${valueSizeClass(
+                      item.value,
+                      items.length,
+                    )}`}
                   >
                     {item.value}
                   </span>
                   {item.unit ? (
-                    <span className={`font-medium text-emerald-400 ${layout.unitClass}`}>
+                    <span className={`shrink-0 font-medium text-emerald-400 ${layout.unitClass}`}>
                       {item.unit}
                     </span>
                   ) : null}
                 </div>
 
-                <div className="min-h-[1rem] font-mono text-[11px] tabular-nums text-slate-400 sm:text-xs">
+                <div className="min-h-[1rem] truncate font-mono text-[11px] tabular-nums text-slate-400 sm:text-xs">
                   {item.minText != null &&
                   item.maxText != null &&
                   item.minText !== item.maxText
@@ -285,6 +316,7 @@ export function LiveBigScreenModal({
           </ul>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
