@@ -43,6 +43,9 @@ export function SubaruFunctionPageView({
   vehicleContext,
   onBack,
 }: Props) {
+  const controlVehicleContext = vehicleContext
+    ? { ...vehicleContext, strictVehicleRouting: true }
+    : undefined;
   const [monitorValues, setMonitorValues] = useState<
     Array<{ didHex: string; labelRu: string; text: string }>
   >([]);
@@ -180,6 +183,7 @@ export function SubaruFunctionPageView({
           stopOnWriteSuccess: item.stopOnWriteSuccess ?? true,
           requireCgwFilterRemove: item.requireCgwFilterRemove ?? false,
           autoSecurityAccess: true,
+          vehicleContext: controlVehicleContext,
         });
         setResult({
           success: res.success,
@@ -209,6 +213,7 @@ export function SubaruFunctionPageView({
           payloads: item.onPayloads,
           stopOnWriteSuccess: true,
           autoSecurityAccess: true,
+          vehicleContext: controlVehicleContext,
         });
         setResult({
           success: res.success,
@@ -222,6 +227,7 @@ export function SubaruFunctionPageView({
           payloads: item.offPayloads,
           stopOnWriteSuccess: true,
           autoSecurityAccess: true,
+          vehicleContext: controlVehicleContext,
         });
         setResult({
           success: res.success,
@@ -229,7 +235,12 @@ export function SubaruFunctionPageView({
         });
       }
       if (item.monitorDids.length > 0) {
-        const candidates = getSubaruCandidateCanTargets(item.txHex, item.rxHex, system.nTaHex);
+        const candidates = getSubaruCandidateCanTargets(
+          item.txHex,
+          item.rxHex,
+          system.nTaHex,
+          controlVehicleContext,
+        );
         const opened = new Map<string, SubaruCanTargetPair>();
         const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
         let preferred = candidates[0]!;
@@ -312,6 +323,7 @@ export function SubaruFunctionPageView({
         stopOnWriteSuccess: false,
         requireCgwFilterRemove: item.txHex === "787",
         autoSecurityAccess: true,
+        vehicleContext: controlVehicleContext,
       });
       setResult({
         success: res.success,

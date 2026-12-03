@@ -335,6 +335,15 @@ describe("subaru-ssm4-modules", () => {
       txHex: "7E1",
       rxHex: "7E9",
     });
+    expect(
+      getSubaruCandidateCanTargets("7E1", "7E9", undefined, {
+        ...overrideCtx,
+        strictVehicleRouting: true,
+      })[0],
+    ).toEqual({
+      txHex: "7A3",
+      rxHex: "7AB",
+    });
 
     // 6. Engine (`sys-egi`) uses 100% UDS 0x22 DIDs from 12002_DTM.xml (compatible with 7A2 and 7E0)
     const egi = getSubaruBlockProfile(SSM4_FULL_SYSTEMS.find((s) => s.id === "sys-egi")!, btCtx);

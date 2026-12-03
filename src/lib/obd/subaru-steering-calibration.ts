@@ -3,7 +3,10 @@ import { extractHexTokens } from "./hex";
 import type { SasCalibrationResult } from "./mitsubishi-modules";
 import { formatSubaruUserValue } from "./subaru-decode";
 import { unlockSubaruCgwFilterRemove, unlockSubaruMeterSecurityAccess } from "./subaru-meter-variant";
-import { getSubaruCandidateCanTargets } from "./subaru-ssm4-modules";
+import {
+  getSubaruCandidateCanTargets,
+  type SubaruVehicleContext,
+} from "./subaru-ssm4-modules";
 import { parseUdsResponse } from "./uds";
 
 const EPS_TX = 0x746;
@@ -563,11 +566,17 @@ export async function executeSubaruUdsProcedure(
     requireCgwFilterRemove?: boolean;
     autoSecurityAccess?: boolean;
     preferEcuKinds?: readonly number[];
+    vehicleContext?: SubaruVehicleContext;
   },
 ): Promise<SubaruUdsProcedureResult> {
   const cleanTx = options.txHex.trim().toUpperCase();
   const cleanRx = options.rxHex.trim().toUpperCase();
-  const targets = getSubaruCandidateCanTargets(cleanTx, cleanRx, options.nTaHex);
+  const targets = getSubaruCandidateCanTargets(
+    cleanTx,
+    cleanRx,
+    options.nTaHex,
+    options.vehicleContext,
+  );
   const steps: string[] = [];
   const decodedSummaries: string[] = [];
 

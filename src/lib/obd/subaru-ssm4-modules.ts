@@ -2388,6 +2388,11 @@ export interface SubaruVehicleContext {
   vin?: string | null;
   modelYear?: number | null;
   reportsByTx?: Record<string, ModuleDtcReport>;
+  /**
+   * Write/clear/control paths should not let stale scan reports promote an alternate
+   * chassis generation above the VIN/model-resolved primary target.
+   */
+  strictVehicleRouting?: boolean;
 }
 
 export interface SubaruVehicleRouting {
@@ -2734,6 +2739,14 @@ export function getSubaruCandidateCanTargets(
     targets = [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
   } else {
     targets = [primary];
+  }
+
+  if (context.strictVehicleRouting && targets.length > 1) {
+    const [resolvedPrimary, ...fallbacks] = targets;
+    return [
+      resolvedPrimary,
+      ...prioritizeRespondingTargets(fallbacks, context.reportsByTx),
+    ];
   }
 
   return prioritizeRespondingTargets(targets, context.reportsByTx);

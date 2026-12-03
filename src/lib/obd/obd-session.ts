@@ -75,6 +75,7 @@ import {
   type SubaruMeter12ColumnWriteResult,
   type SubaruMeterWriteMode,
 } from "./subaru-meter-variant";
+import type { SubaruVehicleContext } from "./subaru-ssm4-modules";
 import type { SubaruMeterA0xxWriteEntry } from "./subaru-meter-backup";
 import {
   probeSubaruResCm as executeSubaruResCmProbe,
@@ -583,6 +584,7 @@ export class ObdBleSession {
     requireCgwFilterRemove?: boolean;
     autoSecurityAccess?: boolean;
     preferEcuKinds?: readonly number[];
+    vehicleContext?: SubaruVehicleContext;
   }): Promise<SubaruUdsProcedureResult> {
     this.requireAdapter();
     await this.waitLeave();
