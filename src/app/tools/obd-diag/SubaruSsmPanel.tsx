@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { manualHref } from "@/lib/subaru-manual/links";
+import { clearFirstSuccessfulSubaruDtcTarget } from "@/lib/obd/subaru-clear-dtc";
 import type { ModuleDtcReport, ObdBleSession } from "@/lib/obd/obd-session";
 import {
   SSM4_FULL_SYSTEMS,
@@ -301,19 +302,7 @@ export function SubaruSsmPanel({
     onActivity?.("clear");
     try {
       const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, vehicleContext);
-      let clearedAny = false;
-      let lastClearErr: unknown = null;
-      for (const pair of candidatePairs) {
-        try {
-          await session.clearModuleDtcsSafe("6", pair.txHex, pair.rxHex, pair.nTaHex);
-          clearedAny = true;
-        } catch (e) {
-          lastClearErr = e;
-        }
-      }
-      if (!clearedAny && lastClearErr) {
-        throw lastClearErr;
-      }
+      await clearFirstSuccessfulSubaruDtcTarget(session, "6", candidatePairs);
       setStatusMsg(`Ошибки блока «${title}» успешно очищены.`);
       onActivity?.("clear-ok");
       // Re-scan module candidates immediately after clear
