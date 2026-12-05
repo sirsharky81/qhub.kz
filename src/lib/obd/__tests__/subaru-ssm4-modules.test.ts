@@ -15,6 +15,7 @@ import {
   getSubaruBlockProfile,
   getSubaruBlockScanStatus,
   getSubaruCandidateCanTargets,
+  getSubaruStrictCanTargets,
   isSubaruTxSafeToClear,
   pickSubaruSystemReport,
   sortSubaruScanReports,
@@ -334,6 +335,10 @@ describe("subaru-ssm4-modules", () => {
     expect(getSubaruCandidateCanTargets("7E1", "7E9", undefined, overrideCtx)[0]).toEqual({
       txHex: "7E1",
       rxHex: "7E9",
+    });
+    expect(getSubaruStrictCanTargets("7E1", "7E9", undefined, overrideCtx)[0]).toEqual({
+      txHex: "7A3",
+      rxHex: "7AB",
     });
 
     // 6. Engine (`sys-egi`) uses 100% UDS 0x22 DIDs from 12002_DTM.xml (compatible with 7A2 and 7E0)

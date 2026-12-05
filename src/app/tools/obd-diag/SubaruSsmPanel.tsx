@@ -14,6 +14,7 @@ import {
   classifySubaruDtcStatus,
   decodeSubaruVinInfo,
   getSubaruCandidateCanTargets,
+  getSubaruStrictCanTargets,
   isSubaruTxSafeToClear,
   pickSubaruSystemReport,
   subaruTargetReportKey,
@@ -300,13 +301,14 @@ export function SubaruSsmPanel({
     setError(null);
     onActivity?.("clear");
     try {
-      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, vehicleContext);
+      const candidatePairs = getSubaruStrictCanTargets(txHex, rxHex, nTaHex, vehicleContext);
       let clearedAny = false;
       let lastClearErr: unknown = null;
       for (const pair of candidatePairs) {
         try {
           await session.clearModuleDtcsSafe("6", pair.txHex, pair.rxHex, pair.nTaHex);
           clearedAny = true;
+          break;
         } catch (e) {
           lastClearErr = e;
         }
