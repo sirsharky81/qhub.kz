@@ -6,6 +6,7 @@ import type { Ssm4SystemEntry } from "@/lib/obd/subaru-ssm4-catalog";
 import {
   formatSubaruUserValue,
   getSubaruCandidateCanTargets,
+  getSubaruStrictCanTargets,
   subaruTargetReportKey,
   type SubaruActiveTestItem,
   type SubaruCanTargetPair,
@@ -59,6 +60,38 @@ export function SubaruFunctionPageView({
       : selectedFn.kind === "active-test"
         ? selectedFn.item.monitorDids
         : [];
+
+  const runProcedureOnStrictTargets = async (args: {
+    txHex: string;
+    rxHex: string;
+    nTaHex?: string | null;
+    payloads: readonly string[];
+    stopOnWriteSuccess?: boolean;
+    requireCgwFilterRemove?: boolean;
+  }) => {
+    const targets = getSubaruStrictCanTargets(args.txHex, args.rxHex, args.nTaHex, vehicleContext);
+    let lastResult: Awaited<ReturnType<ObdBleSession["runSubaruUdsProcedure"]>> | null = null;
+    for (const target of targets) {
+      const res = await session.runSubaruUdsProcedure({
+        txHex: target.txHex,
+        rxHex: target.rxHex,
+        nTaHex: target.nTaHex,
+        payloads: args.payloads,
+        stopOnWriteSuccess: args.stopOnWriteSuccess,
+        requireCgwFilterRemove: args.requireCgwFilterRemove ?? target.txHex === "787",
+        autoSecurityAccess: true,
+        candidateTargets: [target],
+      });
+      lastResult = res;
+      if (res.success) return res;
+    }
+    return lastResult ?? {
+      success: false,
+      steps: ["Нет доступных CAN-целей для выбранной процедуры"],
+      decodedSummaries: [],
+      finalAngleDeg: null,
+    };
+  };
 
   const readMonitors = async () => {
     if (!ready || monitorList.length === 0) return;
@@ -163,23 +196,34 @@ export function SubaruFunctionPageView({
     setError(null);
     try {
       if (item.serviceActionId) {
-        const res = await session.runSubaruServiceAction(item.serviceActionId);
+        const targets = getSubaruStrictCanTargets(
+          item.txHex,
+          item.rxHex,
+          item.nTaHex ?? system.nTaHex,
+          vehicleContext,
+        );
+        let res: Awaited<ReturnType<ObdBleSession["runSubaruServiceAction"]>> | null = null;
+        for (const target of targets) {
+          res = await session.runSubaruServiceAction(item.serviceActionId, {
+            candidateTargets: [target],
+          });
+          if (res.success) break;
+        }
         setResult({
-          success: res.success,
+          success: res?.success ?? false,
           summaries:
-            res.finalAngleDeg != null
+            res?.finalAngleDeg != null
               ? [`Итоговый угол руля: ${res.finalAngleDeg.toFixed(1)}°`]
               : [],
         });
       } else if (item.payloads && item.payloads.length > 0) {
-        const res = await session.runSubaruUdsProcedure({
+        const res = await runProcedureOnStrictTargets({
           txHex: item.txHex,
           rxHex: item.rxHex,
           nTaHex: item.nTaHex ?? system.nTaHex,
           payloads: item.payloads,
           stopOnWriteSuccess: item.stopOnWriteSuccess ?? true,
           requireCgwFilterRemove: item.requireCgwFilterRemove ?? false,
-          autoSecurityAccess: true,
         });
         setResult({
           success: res.success,
@@ -202,26 +246,24 @@ export function SubaruFunctionPageView({
     setError(null);
     try {
       if (mode === "on" && item.onPayloads?.length) {
-        const res = await session.runSubaruUdsProcedure({
+        const res = await runProcedureOnStrictTargets({
           txHex: item.txHex,
           rxHex: item.rxHex,
           nTaHex: system.nTaHex,
           payloads: item.onPayloads,
           stopOnWriteSuccess: true,
-          autoSecurityAccess: true,
         });
         setResult({
           success: res.success,
           summaries: res.decodedSummaries,
         });
       } else if (mode === "off" && item.offPayloads?.length) {
-        const res = await session.runSubaruUdsProcedure({
+        const res = await runProcedureOnStrictTargets({
           txHex: item.txHex,
           rxHex: item.rxHex,
           nTaHex: system.nTaHex,
           payloads: item.offPayloads,
           stopOnWriteSuccess: true,
-          autoSecurityAccess: true,
         });
         setResult({
           success: res.success,
@@ -229,7 +271,7 @@ export function SubaruFunctionPageView({
         });
       }
       if (item.monitorDids.length > 0) {
-        const candidates = getSubaruCandidateCanTargets(item.txHex, item.rxHex, system.nTaHex);
+        const candidates = getSubaruCandidateCanTargets(item.txHex, item.rxHex, system.nTaHex, vehicleContext);
         const opened = new Map<string, SubaruCanTargetPair>();
         const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
         let preferred = candidates[0]!;
@@ -304,14 +346,13 @@ export function SubaruFunctionPageView({
     setBusy(true);
     setError(null);
     try {
-      const res = await session.runSubaruUdsProcedure({
+      const res = await runProcedureOnStrictTargets({
         txHex: item.txHex,
         rxHex: item.rxHex,
         nTaHex: system.nTaHex,
         payloads: item.readPayloads,
         stopOnWriteSuccess: false,
         requireCgwFilterRemove: item.txHex === "787",
-        autoSecurityAccess: true,
       });
       setResult({
         success: res.success,

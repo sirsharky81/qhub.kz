@@ -77,4 +77,39 @@ describe("subaru-steering-calibration", () => {
     expect(res.decodedSummaries).toContain("45 °C");
     expect(seen).toContain("7A3:2210D2");
   });
+
+  it("does not expand exact control targets after VIN/model routing resolved a legacy TCM", async () => {
+    let activeTx = "";
+    const seen: string[] = [];
+    const fakeElm = {
+      async sendCommand() {
+        return "OK";
+      },
+      async setCanHeader(tx: number) {
+        activeTx = tx.toString(16).toUpperCase();
+      },
+      async sendPayload(hex: string) {
+        const key = hex.replace(/\s+/g, "").toUpperCase();
+        seen.push(`${activeTx}:${key}`);
+        if (activeTx === "7E1") {
+          if (key === "1003") return "50 03";
+          if (key === "1001") return "50 01";
+          if (key === "3E00") return "7E 00";
+          if (key === "31015004") return "71 01 50 04";
+        }
+        throw new Error(`unexpected request ${activeTx}:${key}`);
+      },
+    } as unknown as Elm327Client;
+
+    const res = await executeSubaruUdsProcedure(fakeElm, {
+      txHex: "7E1",
+      rxHex: "7E9",
+      payloads: ["31015004"],
+      candidateTargets: [{ txHex: "7E1", rxHex: "7E9" }],
+    });
+
+    expect(res.success).toBe(true);
+    expect(seen.some((item) => item.startsWith("7A3:"))).toBe(false);
+    expect(seen).toContain("7E1:31015004");
+  });
 });

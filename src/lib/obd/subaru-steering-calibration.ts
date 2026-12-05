@@ -3,7 +3,7 @@ import { extractHexTokens } from "./hex";
 import type { SasCalibrationResult } from "./mitsubishi-modules";
 import { formatSubaruUserValue } from "./subaru-decode";
 import { unlockSubaruCgwFilterRemove, unlockSubaruMeterSecurityAccess } from "./subaru-meter-variant";
-import { getSubaruCandidateCanTargets } from "./subaru-ssm4-modules";
+import { getSubaruCandidateCanTargets, type SubaruCanTargetPair } from "./subaru-ssm4-modules";
 import { parseUdsResponse } from "./uds";
 
 const EPS_TX = 0x746;
@@ -563,11 +563,14 @@ export async function executeSubaruUdsProcedure(
     requireCgwFilterRemove?: boolean;
     autoSecurityAccess?: boolean;
     preferEcuKinds?: readonly number[];
+    candidateTargets?: readonly SubaruCanTargetPair[];
   },
 ): Promise<SubaruUdsProcedureResult> {
   const cleanTx = options.txHex.trim().toUpperCase();
   const cleanRx = options.rxHex.trim().toUpperCase();
-  const targets = getSubaruCandidateCanTargets(cleanTx, cleanRx, options.nTaHex);
+  const targets = options.candidateTargets?.length
+    ? options.candidateTargets
+    : getSubaruCandidateCanTargets(cleanTx, cleanRx, options.nTaHex);
   const steps: string[] = [];
   const decodedSummaries: string[] = [];
 
@@ -698,6 +701,7 @@ export async function executeSubaruUdsProcedure(
 export async function executeSubaruServiceAction(
   elm: Elm327Client,
   actionId: SubaruServiceActionId,
+  options?: { candidateTargets?: readonly SubaruCanTargetPair[] },
 ): Promise<SasCalibrationResult> {
   if (actionId === "vdc-steering-zero") {
     return calibrateSubaruSteeringZero(elm);
@@ -717,6 +721,7 @@ export async function executeSubaruServiceAction(
     payloads: spec.candidatePayloads,
     requireCgwFilterRemove: spec.txHex === "787",
     autoSecurityAccess: true,
+    candidateTargets: options?.candidateTargets,
   });
   const steps = [...res.steps];
   let ok = res.success;

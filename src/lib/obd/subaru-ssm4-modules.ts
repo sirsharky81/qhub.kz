@@ -2740,6 +2740,28 @@ export function getSubaruCandidateCanTargets(
 }
 
 /**
+ * Resolves targets for control paths (Work Support / Active Test / DTC clear).
+ * Live scan reports may be stale after switching cars or ignition cycles, so they
+ * must not promote an alternate ECU ahead of the VIN/model-resolved primary.
+ */
+export function getSubaruStrictCanTargets(
+  txHex: string,
+  rxHex: string,
+  nTaHex?: string | null,
+  context?: SubaruVehicleContext,
+): SubaruCanTargetPair[] {
+  const stableContext =
+    context && (context.vehicleId || context.vin || context.modelYear != null)
+      ? {
+          vehicleId: context.vehicleId,
+          vin: context.vin,
+          modelYear: context.modelYear,
+        }
+      : undefined;
+  return getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, stableContext);
+}
+
+/**
  * Picks the most informative DTC scan report for a logical system across its
  * primary and alternate physical CAN IDs (respecting ISO-TP Extended `nTaHex` isolation).
  */
