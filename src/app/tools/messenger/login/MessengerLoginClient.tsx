@@ -83,6 +83,7 @@ export function MessengerLoginClient() {
   const [otpPurpose, setOtpPurpose] = useState<OtpPurpose>("register");
   const [otpChannel, setOtpChannel] = useState<OtpChannel>("call");
   const [callTo, setCallTo] = useState("");
+  const [otpPollToken, setOtpPollToken] = useState("");
   const [otpLive, setOtpLive] = useState(false);
   const [otpSending, setOtpSending] = useState(false);
   const [resendAfterSec, setResendAfterSec] = useState(0);
@@ -189,6 +190,7 @@ export function MessengerLoginClient() {
   ) {
     setOtpSending(true);
     setError(null);
+    setOtpPollToken("");
     try {
       const res = await sendMessengerOtp(targetPhone, purpose, captchaToken ?? undefined);
       if (purpose === "pin_recovery") {
@@ -205,6 +207,7 @@ export function MessengerLoginClient() {
       setOtpPurpose(purpose);
       setOtpChannel(channel);
       setCallTo(res.callTo ?? "");
+      setOtpPollToken(res.pollToken ?? "");
       setOtpLive(channel === "call");
       setResendAfterSec(res.resendAfterSec ?? OTP_RESEND_COOLDOWN_SEC);
       return true;
@@ -360,6 +363,7 @@ export function MessengerLoginClient() {
     setOtpPurpose("register");
     setOtpChannel("call");
     setCallTo("");
+    setOtpPollToken("");
     setOtpLive(false);
     setDisplayName("");
     setSelfRegistration(false);
@@ -375,12 +379,12 @@ export function MessengerLoginClient() {
   }
 
   useEffect(() => {
-    if (step !== "otp" || otpChannel !== "call" || !otpLive || !phone) return;
+    if (step !== "otp" || otpChannel !== "call" || !otpLive || !phone || !otpPollToken) return;
     let cancelled = false;
 
     const tick = async () => {
       try {
-        const res = await pollMessengerOtp(phone);
+        const res = await pollMessengerOtp(phone, otpPollToken);
         if (cancelled) return;
         if (res.callTo) setCallTo(res.callTo);
         if (res.pending) setError(null);
@@ -409,7 +413,7 @@ export function MessengerLoginClient() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [step, otpChannel, otpLive, phone, otpPurpose]);
+  }, [step, otpChannel, otpLive, phone, otpPurpose, otpPollToken]);
 
   useEffect(() => {
     if (resendAfterSec <= 0) return;
