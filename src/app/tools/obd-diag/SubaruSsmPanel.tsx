@@ -4,19 +4,19 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { manualHref } from "@/lib/subaru-manual/links";
 import type { ModuleDtcReport, ObdBleSession } from "@/lib/obd/obd-session";
+import { SSM4_VEHICLES } from "@/lib/obd/subaru-ssm4-catalog";
+import { subaruDbBlocks } from "@/lib/obd/subaru-vehicle-db";
+import { clearAndVerifySubaruTarget, reportsByTarget, subaruScanCsv } from "@/lib/obd/subaru-scan";
 import {
-  SSM4_FULL_SYSTEMS,
-  SSM4_VEHICLES,
-  type Ssm4VehicleModel,
-} from "@/lib/obd/subaru-ssm4-catalog";
-import {
-  SUBARU_ALL_DTC_TARGETS,
-  classifySubaruDtcStatus,
+  canClearSubaruReport,
   decodeSubaruVinInfo,
-  getSubaruCandidateCanTargets,
-  isSubaruTxSafeToClear,
+  getSubaruBlockScanStatus,
+  getSubaruScanTargets,
+  getSubaruSystems,
   pickSubaruSystemReport,
   subaruTargetReportKey,
+  validSubaruVinChecksum,
+  type SubaruScanTarget,
   type SubaruVehicleContext,
 } from "@/lib/obd/subaru-ssm4-modules";
 import { parseUdsResponse } from "@/lib/obd/uds";
@@ -37,15 +37,15 @@ interface Props {
 type SubaruMainTab = "faults" | "blocks";
 
 function extractAsciiVin(bytes: number[]): string | null {
-  const txt = bytes
-    .map((b) => (b >= 0x30 && b <= 0x5a ? String.fromCharCode(b) : ""))
-    .join("")
-    .toUpperCase()
-    .replace(/[^A-HJ-NPR-Z0-9]/g, "");
-  return txt.length === 17 ? txt : null;
+  if (bytes.length !== 17) return null;
+  return decodeSubaruVinInfo(String.fromCharCode(...bytes))?.vin ?? null;
 }
 
-export function SubaruSsmPanel({
+export function SubaruSsmPanel(props: Props) {
+  return <SubaruConnection key={props.ready ? "connected" : "offline"} {...props} />;
+}
+
+function SubaruConnection({
   session,
   ready,
   busy,
@@ -58,9 +58,7 @@ export function SubaruSsmPanel({
   const [selectedSystemId, setSelectedSystemId] = useState<string | null>(null);
 
   const [vin, setVin] = useState<string | null>(null);
-  const [selectedVehicleId, setSelectedVehicleId] = useState<string>(
-    SSM4_VEHICLES[1]?.id ?? SSM4_VEHICLES[0]!.id,
-  );
+  const [selectedVehicleId, setSelectedVehicleId] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // All-system DTC scan state
@@ -73,42 +71,44 @@ export function SubaruSsmPanel({
   const manualVehiclePickedRef = useRef(false);
 
   const vinDecoded = useMemo(() => decodeSubaruVinInfo(vin), [vin]);
-  const currentVehicle: Ssm4VehicleModel = useMemo(
-    () => SSM4_VEHICLES.find((v) => v.id === selectedVehicleId) ?? SSM4_VEHICLES[0]!,
-    [selectedVehicleId],
-  );
-
-  const selectedSystem = useMemo(
-    () => SSM4_FULL_SYSTEMS.find((s) => s.id === selectedSystemId) ?? null,
-    [selectedSystemId],
-  );
-
-  const vehicleContext = useMemo<SubaruVehicleContext>(
-    () => ({
-      vehicleId: currentVehicle.id,
-      vin,
-      modelYear: vinDecoded?.modelYear ?? null,
-      reportsByTx,
-    }),
-    [currentVehicle.id, vin, vinDecoded?.modelYear, reportsByTx],
-  );
+  const currentVehicle = SSM4_VEHICLES.find((v) => v.id === selectedVehicleId);
+  const model = useMemo<SubaruVehicleContext>(() => ({
+    vehicleId: selectedVehicleId, vin, modelYear: vinDecoded?.modelYear,
+  }), [selectedVehicleId, vin, vinDecoded]);
+  const targets = useMemo(() => getSubaruScanTargets(model), [model]);
+  const systems = useMemo(() => getSubaruSystems(model), [model]);
+  const selectedSystem = systems.find((s) => s.id === selectedSystemId);
+  const selectedTargets = selectedSystem ? targets.filter((t) => t.systemIds.includes(selectedSystem.id)) : [];
+  const vehicleContext = useMemo(() => ({ ...model, reportsByTx }), [model, reportsByTx]);
+  const selectedReport = selectedSystem && pickSubaruSystemReport(selectedSystem, reportsByTx, vehicleContext);
+  const clearTarget = selectedReport && targets.find((t) =>
+    t.primarySystemId === selectedSystemId &&
+    t.key === subaruTargetReportKey(selectedReport.txHex, selectedReport.nTaHex));
+  const resetVehicle = useCallback(() => {
+    setSelectedSystemId(null);
+    setReportsByTx({});
+    setVin(null);
+    setSelectedVehicleId("");
+    setScanProgress(null);
+    setScanDoneCount(0);
+    setStatusMsg(null);
+  }, []);
 
   useEffect(() => {
+    stopScanRef.current = false;
     return () => {
       stopScanRef.current = true;
     };
   }, []);
 
   const readSubaruVin = useCallback(async (): Promise<string | null> => {
-    if (vinHint && vinHint.trim().length >= 17) {
-      return vinHint.trim().toUpperCase();
-    }
     if (!ready) return null;
+    const hint = decodeSubaruVinInfo(vinHint);
+    if (hint) return hint.vin;
     try {
       const identity = await session.readVehicleIdentity();
-      if (identity.vin && identity.vin.trim().length >= 17) {
-        return identity.vin.trim().toUpperCase();
-      }
+      const decoded = decodeSubaruVinInfo(identity.vin);
+      if (decoded) return decoded.vin;
     } catch {
       /* fallback to direct UDS 22 F190 probes */
     }
@@ -120,10 +120,11 @@ export function SubaruSsmPanel({
       ["7E1", "7E9"],
       ["7A3", "7AB"],
     ] as const) {
+      if (stopScanRef.current) return null;
       try {
         const res = await session.sendUds("6", tx, rx, "22 F1 90", false);
         const parsed = parseUdsResponse(res.raw, 0x22);
-        if (parsed.kind === "positive" && parsed.payload.length >= 19) {
+        if (parsed.kind === "positive" && parsed.payload[0] === 0xf1 && parsed.payload[1] === 0x90) {
           const found = extractAsciiVin(parsed.payload.slice(2));
           if (found) return found;
         }
@@ -135,6 +136,8 @@ export function SubaruSsmPanel({
   }, [ready, session, vinHint]);
 
   const identifyByVin = useCallback(async () => {
+    resetVehicle();
+    stopScanRef.current = false;
     setBusy(true);
     setError(null);
     try {
@@ -160,7 +163,7 @@ export function SubaruSsmPanel({
     } finally {
       setBusy(false);
     }
-  }, [readSubaruVin, ready, setBusy, setError]);
+  }, [readSubaruVin, ready, setBusy, setError, resetVehicle]);
 
   // Auto-detect VIN once when vehicle connection becomes ready
   useEffect(() => {
@@ -168,289 +171,98 @@ export function SubaruSsmPanel({
       vinAutoTriedRef.current = false;
       return;
     }
-    if (vinAutoTriedRef.current || manualVehiclePickedRef.current) return;
+    if (busy || manualVehiclePickedRef.current) return;
+    const hinted = decodeSubaruVinInfo(vinHint)?.vin;
+    if (vinAutoTriedRef.current && (!hinted || hinted === vin)) return;
     vinAutoTriedRef.current = true;
     void identifyByVin();
-  }, [ready, identifyByVin]);
+  }, [ready, identifyByVin, busy, vinHint, vin]);
 
-  // Sync vinHint from parent ObdDiagClient if OBD tab already read VIN
-  useEffect(() => {
-    if (vinHint && vinHint.trim().length === 17 && !vin) {
-      const clean = vinHint.trim().toUpperCase();
-      setVin(clean);
-      const info = decodeSubaruVinInfo(clean);
-      if (info?.vehicle && !manualVehiclePickedRef.current) {
-        setSelectedVehicleId(info.vehicle.id);
-      }
-    }
-  }, [vinHint, vin]);
+  const discardReports = (list: SubaruScanTarget[]) => {
+    setReportsByTx((prev) => {
+      const next = { ...prev };
+      for (const t of list) delete next[t.key];
+      return next;
+    });
+  };
 
-  const handleScanAll = async () => {
-    if (!ready || scanning) return;
+  const scan = async (list: SubaruScanTarget[], all = false) => {
+    if (!ready || busy || scanning || !list.length) return;
     stopScanRef.current = false;
-    setScanning(true);
+    setScanning(all);
     setBusy(true);
     setError(null);
+    setStatusMsg(null);
     setScanDoneCount(0);
-    setScanProgress("Запуск опроса всех систем Subaru…");
+    setScanProgress(null);
+    if (all) setReportsByTx({});
+    else discardReports(list);
     onActivity?.("scan");
-
     try {
-      const targets = SUBARU_ALL_DTC_TARGETS.map((t) => ({
-        tx: t.tx,
-        rx: t.rx,
-        title: t.title,
-        safetyCritical: t.safetyCritical,
-        canSafeClear: t.canSafeClear,
-        mode03Fallback: t.mode03Fallback,
-        mitsubishiKwp: false,
-      }));
-      await session.scanAllModuleDtcs(
-        "6",
-        (msg, partial) => {
-          setScanProgress(msg);
-          setScanDoneCount(partial.length);
-          const nextMap: Record<string, ModuleDtcReport> = {};
-          for (const rep of partial) {
-            nextMap[subaruTargetReportKey(rep.txHex, rep.nTaHex)] = rep;
-          }
-          setReportsByTx((prev) => ({ ...prev, ...nextMap }));
-        },
-        () => stopScanRef.current,
-        targets,
-        "subaru",
-      );
-      setScanProgress(
-        stopScanRef.current ? "Сканирование остановлено пользователем." : "Сканирование всех блоков завершено.",
-      );
-      onActivity?.("scan-ok");
+      const reports = await session.scanAllModuleDtcs("6", all ? (msg, partial) => {
+        setScanProgress(msg);
+        setScanDoneCount(partial.length);
+        setReportsByTx(reportsByTarget(partial));
+      } : undefined, () => stopScanRef.current, list, "subaru");
+      setReportsByTx((prev) => ({ ...prev, ...reportsByTarget(reports) }));
+      if (all) {
+        const count = reports.filter((r) => r.dtcReadStatus === "ok").length;
+        setScanDoneCount(reports.length);
+        setScanProgress(`${stopScanRef.current ? "Остановлено" : "Опрос завершён"}. Прочитано: ${count} из ${list.length}.`);
+      }
+      onActivity?.(reports.some((r) => r.dtcReadStatus === "ok") ? "scan-ok" : "scan-fail");
     } catch (err) {
+      setScanProgress(null);
+      setError(err instanceof Error ? err.message : "Ошибка сканирования");
       onActivity?.("scan-fail");
-      setError(err instanceof Error ? err.message : "Ошибка сканирования всех блоков");
     } finally {
       setScanning(false);
       setBusy(false);
     }
   };
 
-  const handleStopScan = () => {
-    stopScanRef.current = true;
-  };
-
-  const handleScanSingle = async (
-    txHex: string,
-    rxHex: string,
-    title: string,
-    nTaHex?: string,
-  ) => {
-    if (!ready || scanning) return;
+  const clear = async (list: SubaruScanTarget[]) => {
+    if (!ready || busy || scanning) return;
+    const eligible = list.filter((t) => canClearSubaruReport(reportsByTx[t.key], t));
+    if (!eligible.length) return;
+    stopScanRef.current = false;
     setBusy(true);
     setError(null);
-    try {
-      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, vehicleContext);
-      const scanTargets = candidatePairs.map((pair) => {
-        const txNum = Number.parseInt(pair.txHex, 16);
-        const rxNum = Number.parseInt(pair.rxHex, 16);
-        const matchedTarget = pair.nTaHex
-          ? undefined
-          : SUBARU_ALL_DTC_TARGETS.find((t) => t.tx === txNum);
-        return {
-          tx: txNum,
-          rx: rxNum,
-          nTaHex: pair.nTaHex,
-          title,
-          safetyCritical: matchedTarget?.safetyCritical ?? !isSubaruTxSafeToClear(pair.txHex),
-          canSafeClear: matchedTarget?.canSafeClear ?? isSubaruTxSafeToClear(pair.txHex),
-          mode03Fallback: !pair.nTaHex && (txNum === 0x7e0 || txNum === 0x7e1),
-          mitsubishiKwp: false,
-        };
-      });
-      const reports = await session.scanAllModuleDtcs(
-        "6",
-        undefined,
-        undefined,
-        scanTargets,
-        "subaru",
-      );
-      if (reports.length > 0) {
-        setReportsByTx((prev) => {
-          const next = { ...prev };
-          for (const rep of reports) {
-            next[subaruTargetReportKey(rep.txHex, rep.nTaHex)] = rep;
-          }
-          return next;
-        });
-      }
-    } catch (err) {
-      onActivity?.("scan-fail");
-      setError(err instanceof Error ? err.message : `Ошибка опроса блока «${title}»`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleClearSingle = async (
-    txHex: string,
-    rxHex: string,
-    title: string,
-    nTaHex?: string,
-  ) => {
-    if (!ready || scanning) return;
-    setBusy(true);
-    setError(null);
+    setStatusMsg(null);
+    setScanProgress(null);
     onActivity?.("clear");
+    let verified = 0;
+    const failed: string[] = [];
     try {
-      const candidatePairs = getSubaruCandidateCanTargets(txHex, rxHex, nTaHex, vehicleContext);
-      let clearedAny = false;
-      let lastClearErr: unknown = null;
-      for (const pair of candidatePairs) {
+      for (const target of eligible) {
+        if (stopScanRef.current) return;
+        discardReports([target]);
         try {
-          await session.clearModuleDtcsSafe("6", pair.txHex, pair.rxHex, pair.nTaHex);
-          clearedAny = true;
-        } catch (e) {
-          lastClearErr = e;
+          const result = await clearAndVerifySubaruTarget(
+            session, target, reportsByTx[target.key], () => stopScanRef.current,
+          );
+          if (result) setReportsByTx((prev) => ({ ...prev, [target.key]: result }));
+          const status = getSubaruBlockScanStatus(result ?? undefined);
+          if (status === "no_dtc" || status === "no_stored") verified++;
+          else failed.push(target.abbr);
+        } catch (err) {
+          failed.push(`${target.abbr}: ${err instanceof Error ? err.message : "ошибка связи"}`);
         }
       }
-      if (!clearedAny && lastClearErr) {
-        throw lastClearErr;
-      }
-      setStatusMsg(`Ошибки блока «${title}» успешно очищены.`);
-      onActivity?.("clear-ok");
-      // Re-scan module candidates immediately after clear
-      const reports = await session.scanAllModuleDtcs(
-        "6",
-        undefined,
-        undefined,
-        candidatePairs.map((pair) => {
-          const txNum = Number.parseInt(pair.txHex, 16);
-          const rxNum = Number.parseInt(pair.rxHex, 16);
-          return {
-            tx: txNum,
-            rx: rxNum,
-            nTaHex: pair.nTaHex,
-            title,
-            safetyCritical: false,
-            canSafeClear: true,
-            mode03Fallback: !pair.nTaHex && (txNum === 0x7e0 || txNum === 0x7e1),
-            mitsubishiKwp: false,
-          };
-        }),
-        "subaru",
-      );
-      if (reports.length > 0) {
-        setReportsByTx((prev) => {
-          const next = { ...prev };
-          for (const rep of reports) {
-            next[subaruTargetReportKey(rep.txHex, rep.nTaHex)] = rep;
-          }
-          return next;
-        });
-      }
-    } catch (err) {
-      onActivity?.("clear-fail");
-      setError(err instanceof Error ? err.message : `Ошибка очистки DTC в блоке «${title}»`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleClearAllSafe = async () => {
-    if (!ready || scanning) return;
-    const faultedSafe = SUBARU_ALL_DTC_TARGETS.filter((t) => {
-      const txHex = t.tx.toString(16).toUpperCase();
-      const rep = reportsByTx[txHex];
-      return isSubaruTxSafeToClear(txHex) && rep && rep.dtcs.length > 0;
-    });
-    if (faultedSafe.length === 0) return;
-
-    setBusy(true);
-    setError(null);
-    onActivity?.("clear");
-    try {
-      let cleared = 0;
-      for (const target of faultedSafe) {
-        const txHex = target.tx.toString(16).toUpperCase();
-        const rxHex = target.rx.toString(16).toUpperCase();
-        try {
-          await session.clearModuleDtcsSafe("6", txHex, rxHex);
-          cleared++;
-        } catch {
-          /* continue remaining safe modules */
-        }
-      }
-      setStatusMsg(`Очищены ошибки в ${cleared} из ${faultedSafe.length} безопасных блоков. Повторная проверка…`);
-      const refreshed = await session.scanAllModuleDtcs(
-        "6",
-        undefined,
-        undefined,
-        faultedSafe.map((t) => ({
-          tx: t.tx,
-          rx: t.rx,
-          title: t.title,
-          safetyCritical: t.safetyCritical,
-          canSafeClear: t.canSafeClear,
-          mode03Fallback: t.mode03Fallback,
-          mitsubishiKwp: false,
-        })),
-        "subaru",
-      );
-      setReportsByTx((prev) => {
-        const next = { ...prev };
-        for (const r of refreshed) next[r.txHex.toUpperCase()] = r;
-        return next;
-      });
-      onActivity?.("clear-ok");
-    } catch (err) {
-      onActivity?.("clear-fail");
-      setError(err instanceof Error ? err.message : "Ошибка массовой очистки DTC");
+      const summary = `Очистка подтверждена повторным чтением: ${verified} из ${eligible.length}.`;
+      if (failed.length) setError(`${summary} Остались ошибки или нет подтверждения: ${failed.join(", ")}.`);
+      else setStatusMsg(summary);
+      onActivity?.(failed.length ? "clear-fail" : "clear-ok");
     } finally {
       setBusy(false);
     }
   };
 
   const handleExportCsv = () => {
-    const rows = [
-      ["VIN", "Model", "Module", "Status", "Code", "Severity", "Description", "PartNumber"],
-    ];
-    for (const target of SUBARU_ALL_DTC_TARGETS) {
-      const txHex = target.tx.toString(16).toUpperCase();
-      const rep = reportsByTx[txHex];
-      if (!rep) continue;
-      if (!rep.responded) {
-        rows.push([vin ?? "", currentVehicle.nameRu, target.nameEn, "Not Detected", "", "", "", ""]);
-      } else if (rep.dtcs.length === 0) {
-        rows.push([
-          vin ?? "",
-          currentVehicle.nameRu,
-          target.nameEn,
-          "No DTC",
-          "",
-          "",
-          "",
-          rep.partNumber ?? "",
-        ]);
-      } else {
-        for (const d of rep.dtcs) {
-          rows.push([
-            vin ?? "",
-            currentVehicle.nameRu,
-            target.nameEn,
-            "Fault",
-            d.code,
-            classifySubaruDtcStatus(d) === "current" ? "Current" : "History",
-            d.description,
-            rep.partNumber ?? "",
-          ]);
-        }
-      }
-    }
-    const csv = rows
-      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
+    const csv = subaruScanCsv(vin, targets, reportsByTx);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `subaru-dtc-report-${vin || "scan"}.csv`;
+    link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    link.download = `subaru-dtc-${vin ?? "scan"}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   };
@@ -468,13 +280,16 @@ export function SubaruSsmPanel({
           <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] font-medium text-gray-500">
             <span>Модель Subaru</span>
             <select
+              disabled={busy || scanning}
               value={selectedVehicleId}
               onChange={(e) => {
                 manualVehiclePickedRef.current = true;
+                resetVehicle();
                 setSelectedVehicleId(e.target.value);
               }}
               className="w-full min-w-0 rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-900"
             >
+              <option value="">Модель не определена</option>
               {SSM4_VEHICLES.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.nameRu} ({v.years})
@@ -484,7 +299,7 @@ export function SubaruSsmPanel({
           </label>
           <button
             type="button"
-            disabled={busy || scanning}
+            disabled={!ready || busy || scanning}
             onClick={() => {
               manualVehiclePickedRef.current = false;
               void identifyByVin();
@@ -506,12 +321,12 @@ export function SubaruSsmPanel({
               VIN: не прочитан
             </span>
           )}
-          <span className="rounded-md bg-gray-100 px-2 py-0.5 font-medium text-gray-800">
+          {currentVehicle && <><span className="rounded-md bg-gray-100 px-2 py-0.5 font-medium text-gray-800">
             {currentVehicle.division} · {currentVehicle.modelCode}
           </span>
           <span className="rounded-md bg-gray-100 px-2 py-0.5 font-medium text-gray-700">
             Платформа: {currentVehicle.platform}
-          </span>
+          </span></>}
           {vinDecoded?.modelYear && (
             <span className="rounded-md bg-blue-50 px-2 py-0.5 font-semibold text-blue-800">
               {vinDecoded.modelYear} MY
@@ -530,7 +345,16 @@ export function SubaruSsmPanel({
           </Link>
         </div>
 
-        {statusMsg && <p className="text-xs text-emerald-800">{statusMsg}</p>}
+        {statusMsg && <p className="text-xs text-gray-800">{statusMsg}</p>}
+        <p className="text-xs text-amber-900">
+          {vin && !validSubaruVinChecksum(vin)
+            ? "Контрольная цифра VIN не совпадает. Проверьте VIN перед очисткой ошибок."
+            : !currentVehicle
+              ? "Определите Subaru по VIN или выберите модель вручную, чтобы получить доступ к очистке ошибок."
+              : subaruDbBlocks(vin)
+                ? "Профиль SSM4 NA по VIN. Наличие блока и отдельных функций зависит от комплектации и версии ПО."
+                : "Доступны чтение и очистка подтверждённых ошибок. Точного профиля SSM4 нет: список блоков общий, часть настроек и сервисных функций недоступна."}
+        </p>
         {!ready && (
           <p className="text-[11px] text-gray-500">
             Подключите адаптер vLinker и включите зажигание IG ON — VIN определится автоматически. Все блоки и функции можно просматривать и без подключения.
@@ -542,6 +366,7 @@ export function SubaruSsmPanel({
       <div className="flex rounded-xl border border-gray-200 bg-gray-50 p-1">
         <button
           type="button"
+          disabled={busy}
           onClick={() => setMainTab("faults")}
           className={`flex-1 rounded-lg px-3 py-2 text-xs font-bold transition ${
             mainTab === "faults"
@@ -553,6 +378,7 @@ export function SubaruSsmPanel({
         </button>
         <button
           type="button"
+          disabled={busy}
           onClick={() => setMainTab("blocks")}
           className={`flex-1 rounded-lg px-3 py-2 text-xs font-bold transition ${
             mainTab === "blocks"
@@ -568,17 +394,19 @@ export function SubaruSsmPanel({
       {/* View 1: All Systems Fault Scan */}
       {mainTab === "faults" && (
         <SubaruAllFaultsView
+          key={`${vin}:${selectedVehicleId}`}
+          targets={targets}
           ready={ready}
           busy={busy}
           scanning={scanning}
           scanProgress={scanProgress}
           scanDoneCount={scanDoneCount}
           reportsByTx={reportsByTx}
-          onScanAll={() => void handleScanAll()}
-          onStopScan={handleStopScan}
-          onScanSingle={(tx, rx, title) => void handleScanSingle(tx, rx, title)}
-          onClearSingle={(tx, rx, title) => void handleClearSingle(tx, rx, title)}
-          onClearAllSafe={() => void handleClearAllSafe()}
+          onScanAll={() => void scan(targets, true)}
+          onStopScan={() => { stopScanRef.current = true; }}
+          onScanSingle={(target) => void scan([target])}
+          onClearSingle={(target) => void clear([target])}
+          onClearAllSafe={() => void clear(targets)}
           onOpenBlock={openBlockFromFaults}
           onExportCsv={handleExportCsv}
           vin={vin}
@@ -589,20 +417,18 @@ export function SubaruSsmPanel({
       {mainTab === "blocks" && (
         selectedSystem ? (
           <SubaruBlockDetailView
-            key={selectedSystem.id}
+            key={`${vin}:${selectedVehicleId}:${selectedSystem.id}:${selectedSystem.txHex}:${selectedSystem.nTaHex}`}
             system={selectedSystem}
             session={session}
             ready={ready}
             busy={busy}
             setBusy={setBusy}
             setError={setError}
-            report={pickSubaruSystemReport(selectedSystem, reportsByTx, vehicleContext)}
-            onScanSingle={(tx, rx, title, nTaHex) =>
-              void handleScanSingle(tx, rx, title, nTaHex)
-            }
-            onClearSingle={(tx, rx, title, nTaHex) =>
-              void handleClearSingle(tx, rx, title, nTaHex)
-            }
+            report={selectedReport}
+            canScan={selectedTargets.length > 0}
+            safeToClear={canClearSubaruReport(selectedReport, clearTarget)}
+            onScanSingle={() => void scan(selectedTargets)}
+            onClearSingle={() => { if (clearTarget) void clear([clearTarget]); }}
             onBackToList={() => setSelectedSystemId(null)}
             vin={vin}
             vehicle={currentVehicle}

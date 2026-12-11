@@ -663,14 +663,20 @@ export function parseTaggedUdsReplies(raw: string, requestSid: number): TaggedCa
 
 export interface ParsedUdsDtc {
   code: string;
+  /** Third DTC byte (failure type); not present in KWP 18 records. */
+  failureType?: number;
   statusByte: number;
   active: boolean;
   description: string;
   remedy: string;
 }
 
+export function isCompleteUdsDtcPayload(payload: number[]): boolean {
+  return payload[0] === 0x02 && payload.length >= 2 && (payload.length - 2) % 4 === 0;
+}
+
 export function parseUdsDtcs1902(payload: number[]): ParsedUdsDtc[] {
-  if (payload.length < 2 || payload[0] !== 0x02) return [];
+  if (!isCompleteUdsDtcPayload(payload)) return [];
   const records = payload.slice(2);
   const out: ParsedUdsDtc[] = [];
   for (let i = 0; i + 3 < records.length; i += 4) {
@@ -683,6 +689,7 @@ export function parseUdsDtcs1902(payload: number[]): ParsedUdsDtc[] {
     const active = (status & 0x01) !== 0 || (status & 0x08) !== 0;
     out.push({
       code,
+      failureType: records[i + 2],
       statusByte: status,
       active,
       description: describeDtcCode(code),
@@ -803,7 +810,8 @@ export function formatUdsPayload(payload: number[], requestSid?: number, txHex?:
     }
     return `KWP 21 ${lidHex}: ${summarizeNumericUdsBytes(data, hex)}`;
   }
-  if (requestSid === 0x19 && payload.length >= 2 && payload[0] === 0x02) {
+  if (requestSid === 0x19 && payload[0] === 0x02) {
+    if (!isCompleteUdsDtcPayload(payload)) return `Неполный ответ UDS 19 02 · [${hex}]`;
     const dtcs = parseUdsDtcs1902(payload);
     if (dtcs.length === 0) {
       return `Ошибок в блоке нет (0 DTC) · [${hex}]`;

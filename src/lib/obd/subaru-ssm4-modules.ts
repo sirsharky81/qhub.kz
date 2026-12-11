@@ -1,5 +1,8 @@
 import type { ModuleDtcItem, ModuleDtcReport, ModuleDtcTarget } from "./obd-session";
-import { formatSubaruUserValue } from "./subaru-decode";
+import { subaruDbBlock, subaruDbBlocks } from "./subaru-vehicle-db";
+import { subaruCustomizeItems } from "./subaru-customize";
+import { subaruDtmSignals } from "./subaru-dtm";
+import { subaruProcedureCatalog } from "./subaru-procedure-catalog";
 export { formatSubaruUserValue } from "./subaru-decode";
 import {
   SSM4_FULL_SYSTEMS,
@@ -27,6 +30,10 @@ export type SubaruBlockScanStatus =
   | "current"
   | "history"
   | "no_dtc"
+  | "no_stored"
+  | "refused"
+  | "unsupported"
+  | "incomplete"
   | "not_detected"
   | "unscanned";
 
@@ -39,6 +46,7 @@ export interface SubaruVinDecodedInfo {
 }
 
 export interface SubaruActiveTestItem {
+  referenceOnly?: boolean;
   id: string;
   nameEn: string;
   nameRu: string;
@@ -55,6 +63,7 @@ export interface SubaruActiveTestItem {
 }
 
 export interface SubaruWorkSupportItem {
+  referenceOnly?: boolean;
   id: string;
   nameEn: string;
   nameRu: string;
@@ -85,6 +94,7 @@ export interface SubaruCancelCodeSpec {
 }
 
 export interface SubaruCustomizeOptionSpec {
+  decode?: (data: number[]) => string | null;
   id: string;
   nameEn: string;
   nameRu: string;
@@ -151,8 +161,8 @@ const VIN_YEAR_MAP: Record<string, number> = {
 
 export function decodeSubaruVinInfo(rawVin: string | null | undefined): SubaruVinDecodedInfo | null {
   if (!rawVin) return null;
-  const vin = rawVin.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (vin.length < 5) return null;
+  const vin = rawVin.trim().toUpperCase();
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) return null;
   const yearChar = vin.length >= 10 ? vin[9]! : "";
   const modelYear = VIN_YEAR_MAP[yearChar] ?? null;
   const plantCountry =
@@ -172,11 +182,20 @@ export function decodeSubaruVinInfo(rawVin: string | null | undefined): SubaruVi
   };
 }
 
-/**
- * Unique physical CAN targets polled during Subaru "Scan All Faults" (`Все ошибки`).
- * Ordered logically by vehicle domain; UI re-sorts dynamically after scan:
- * Current DTCs -> History DTCs -> No DTC -> Not Detected.
- */
+/** North American VIN check digit. A masked VIN can browse tables but cannot authorize a clear. */
+export function validSubaruVinChecksum(vin?: string | null): boolean {
+  const value = vin?.trim().toUpperCase();
+  if (!value || !/^[A-HJ-NPR-Z0-9]{17}$/.test(value)) return false;
+  const weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+  const sum = [...value].reduce((n, c, i) => {
+    const digit = /\d/.test(c) ? Number(c) :
+      Number("12345678012345070923456789"[c.charCodeAt(0) - 65]);
+    return n + digit * weights[i];
+  }, 0);
+  return value[8] === "0123456789X"[sum % 11];
+}
+
+/** Legacy address metadata only. Use getSubaruScanTargets for all real scans and clears. */
 export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
   abbr: string;
   nameEn: string;
@@ -812,16 +831,35 @@ export function classifySubaruDtcStatus(dtc: ModuleDtcItem): SubaruDtcSeverity {
 
 export function getSubaruBlockScanStatus(report: ModuleDtcReport | undefined): SubaruBlockScanStatus {
   if (!report) return "unscanned";
+  if (report.dtcReadStatus === "no_response") return "not_detected";
+  if (report.dtcReadStatus && report.dtcReadStatus !== "ok") return report.dtcReadStatus;
   if (!report.responded) return "not_detected";
-  if (report.dtcs.length === 0) return "no_dtc";
+  // A reply (including an NRC) is not proof of a successful DTC read.
+  if (!report.dtcReadStatus && !report.dtcs.length) return "incomplete";
+  if (report.dtcs.length === 0) return report.dtcReadService === 0x03 ? "no_stored" : "no_dtc";
   const hasCurrent = report.dtcs.some((d) => classifySubaruDtcStatus(d) === "current");
   return hasCurrent ? "current" : "history";
+}
+
+export const SUBARU_READ_ERRORS = {
+  refused: "Блок отказал в чтении",
+  unsupported: "Чтение не поддерживается",
+  incomplete: "Данные неполные",
+};
+
+export function subaruReadError(status: SubaruBlockScanStatus): string | null {
+  return status === "refused" || status === "unsupported" || status === "incomplete"
+    ? SUBARU_READ_ERRORS[status] : null;
 }
 
 const STATUS_SORT_RANK: Record<SubaruBlockScanStatus, number> = {
   current: 0,
   history: 1,
+  incomplete: 2,
+  refused: 2,
+  unsupported: 2,
   no_dtc: 2,
+  no_stored: 2,
   unscanned: 3,
   not_detected: 4,
 };
@@ -844,1177 +882,6 @@ export function sortSubaruScanReports<T extends { report?: ModuleDtcReport }>(en
     return dtcDiff;
   });
 }
-
-// ---------------------------------------------------------------------------
-// SSM4 Active Test Catalog (per block, matching SSM4 F4 Active Test screens)
-// ---------------------------------------------------------------------------
-const ACTIVE_TESTS_BY_TX: Record<string, readonly SubaruActiveTestItem[]> = {
-  "7E0": [
-    {
-      id: "egi-act-fuel-pump",
-      nameEn: "Fuel Pump Relay",
-      nameRu: "Реле топливного насоса (Fuel Pump Relay)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      explanationRu:
-        "Принудительное включение/контроль реле и скважности топливного насоса низкого давления. Используется для проверки питания и давления в рампе.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен (0 об/мин)", "Селектор в P/N"],
-      risk: "actuator",
-      onPayloads: ["2F11DE0301", "2F10B303FF"],
-      offPayloads: ["2F11DE0300", "2F10B300"],
-      monitorDids: [
-        { didHex: "10B3", labelRu: "Скважность топливного насоса (%)" },
-        { didHex: "111E", labelRu: "Целевое давление ТНВД (MPa)" },
-        { didHex: "F423", labelRu: "Давление в топливной рампе (kPa)" },
-      ],
-    },
-    {
-      id: "egi-act-cpc",
-      nameEn: "CPC Solenoid Valve",
-      nameRu: "Клапан продувки адсорбера CPC (CPC Solenoid Valve)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      explanationRu:
-        "Принудительная активация электромагнитного клапана продувки адсорбера паров топлива EVAP для проверки щелчка и герметичности.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен или ХХ"],
-      risk: "actuator",
-      onPayloads: ["2F10AE03FF"],
-      offPayloads: ["2F10AE00"],
-      monitorDids: [{ didHex: "10AE", labelRu: "Скважность клапана CPC (%)" }],
-    },
-    {
-      id: "egi-act-radiator-fan",
-      nameEn: "Radiator Fan",
-      nameRu: "Вентилятор охлаждения радиатора (Radiator Fan)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      explanationRu:
-        "Принудительное включение вентиляторов системы охлаждения ДВС (низкая / высокая скорость) и контроль температуры ОЖ.",
-      conditionsRu: ["Зажигание IG ON", "Руки и одежда вне зоны крыльчатки вентиляторов"],
-      risk: "actuator",
-      onPayloads: ["2F10AB03FF", "2F11DC0301"],
-      offPayloads: ["2F10AB00", "2F11DC0300"],
-      monitorDids: [
-        { didHex: "10AB", labelRu: "Управление вентилятором (%)" },
-        { didHex: "13EC", labelRu: "Температура ОЖ в блоке ДВС (°C)" },
-        { didHex: "F405", labelRu: "Температура ОЖ OBD (°C)" },
-      ],
-    },
-    {
-      id: "egi-act-ac-comp",
-      nameEn: "A/C Compressor",
-      nameRu: "Муфта компрессора кондиционера (A/C Compressor)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      explanationRu:
-        "Тестовое включение запроса муфты кондиционера от ЭБУ двигателя (ECM) с контролем оборотов холостого хода и напряжения.",
-      conditionsRu: ["Двигатель работает на ХХ", "Селектор в P"],
-      risk: "actuator",
-      onPayloads: ["2F11DA0301"],
-      offPayloads: ["2F11DA0300"],
-      monitorDids: [
-        { didHex: "F40C", labelRu: "Обороты двигателя (RPM)" },
-        { didHex: "F442", labelRu: "Напряжение питания ECM (V)" },
-      ],
-    },
-    {
-      id: "egi-act-wastegate",
-      nameEn: "Turbocharger Wastegate Actuator",
-      nameRu: "Электронный актуатор вестгейта турбины (Wastegate)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      explanationRu:
-        "Принудительный ход штока электронного вестгейта EWG (FA20F / FA24F / CB18) для проверки заедания и калибровки крайних положений.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен", "Остывший выпуск при проверке вручную"],
-      risk: "actuator",
-      onPayloads: ["2F162103FF"],
-      offPayloads: ["2F16210300"],
-      monitorDids: [
-        { didHex: "10D2", labelRu: "Обученное положение EWG" },
-        { didHex: "10D3", labelRu: "Целевой ход штока EWG (мм)" },
-        { didHex: "10D4", labelRu: "Фактический ход штока EWG (мм)" },
-      ],
-    },
-    {
-      id: "egi-act-elcm",
-      nameEn: "ELCM Switching Valve & Vacuum Pump",
-      nameRu: "Модуль герметичности EVAP ELCM (клапан и вакуумный насос)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      explanationRu:
-        "Активация переключающего клапана и вакуумного насоса диагностики утечек паров бензина (US/Canada EVAP ELCM).",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен", "Пробка бензобака закрыта"],
-      risk: "actuator",
-      onPayloads: ["2F12720301", "2F12730301"],
-      offPayloads: ["2F12720300", "2F12730300"],
-      monitorDids: [
-        { didHex: "1272", labelRu: "Переключающий клапан ELCM" },
-        { didHex: "1273", labelRu: "Вакуумный насос ELCM" },
-      ],
-    },
-  ],
-  "7E1": [
-    {
-      id: "tm-act-fr-clutch",
-      nameEn: "F&R Clutch Solenoid",
-      nameRu: "Линейный соленоид сцепления F&R (Forward & Reverse)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Проверка электрической цепи и отклика тока линейного соленоида переднего/заднего хода вариатора Lineartronic.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "1144", labelRu: "Целевой ток F&R (mA)" },
-        { didHex: "1145", labelRu: "Фактический ток F&R (mA)" },
-        { didHex: "1017", labelRu: "Температура CVTF (°C)" },
-      ],
-    },
-    {
-      id: "tm-act-secondary",
-      nameEn: "Secondary Solenoid",
-      nameRu: "Соленоид вторичного шкива (Secondary Solenoid)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Контроль целевого и фактического тока, а также давления во вторичном контуре вариатора.",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "113B", labelRu: "Целевой ток Secondary (mA)" },
-        { didHex: "113C", labelRu: "Фактический ток Secondary (mA)" },
-        { didHex: "113A", labelRu: "Фактическое вторичное давление (MPa)" },
-      ],
-    },
-    {
-      id: "tm-act-primary",
-      nameEn: "Primary Up / Down Solenoid",
-      nameRu: "Соленоиды первичного шкива (Primary Up / Down)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Проверка скважности управляющих соленоидов Primary UP и Primary DOWN, регулирующих передаточное отношение CVT.",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "1142", labelRu: "Скважность Primary UP (%)" },
-        { didHex: "1143", labelRu: "Скважность Primary DOWN (%)" },
-        { didHex: "1141", labelRu: "Фактическое первичное давление (MPa)" },
-      ],
-    },
-    {
-      id: "tm-act-lockup",
-      nameEn: "Lock-Up Duty Solenoid",
-      nameRu: "Соленоид блокировки ГДТ (Lock-Up Duty Solenoid)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Контроль работы соленоида блокировки гидротрансформатора (L/U) и статуса муфты блокировки.",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "10C8", labelRu: "Скважность L/U (%)" },
-        { didHex: "119F", labelRu: "Статус блокировки ГДТ" },
-      ],
-    },
-    {
-      id: "tm-act-line",
-      nameEn: "Line Solenoid",
-      nameRu: "Соленоид линейного давления (Line Solenoid)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Контроль цепи линейного соленоида и основного магистрального давления масла CVT.",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "12B2", labelRu: "Целевой ток Line (mA)" },
-        { didHex: "12B3", labelRu: "Фактический ток Line (mA)" },
-        { didHex: "12B1", labelRu: "Фактическое давление Line (MPa)" },
-      ],
-    },
-    {
-      id: "tm-act-awd",
-      nameEn: "AWD Linear Solenoid",
-      nameRu: "Соленоид муфты полного привода (AWD Linear Solenoid)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Проверка соленоида управления распределением момента на заднюю ось (MPT AWD).",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "12B4", labelRu: "Целевой ток AWD (mA)" },
-        { didHex: "12B5", labelRu: "Фактический ток AWD (mA)" },
-        { didHex: "10C9", labelRu: "Скважность 4WD (%)" },
-      ],
-    },
-    {
-      id: "tm-act-eop",
-      nameEn: "Electric Oil Pump (EOP) Control",
-      nameRu: "Электронасос вариатора Start-Stop (Electric Oil Pump Control)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      explanationRu:
-        "Контроль реле, целевых/фактических оборотов и тока электрического маслонасоса EOP (для комплектаций с Auto Start-Stop).",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P", "Температура масла в норме"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "126C", labelRu: "Статус электронасоса EOP" },
-        { didHex: "12E3", labelRu: "Целевые обороты EOP (RPM)" },
-        { didHex: "12E4", labelRu: "Фактические обороты EOP (RPM)" },
-        { didHex: "12E5", labelRu: "Ток электронасоса EOP (A)" },
-      ],
-    },
-  ],
-  "7B0": [
-    {
-      id: "bc-act-forced-boost",
-      nameEn: "Forced Boost 1 / 2 / 3 of VDC",
-      nameRu: "Принудительная накачка давления VDC (Forced Boost 1/2/3)",
-      txHex: "7B0",
-      rxHex: "7B8",
-      explanationRu:
-        "Проверка работы электронасоса и клапанов модулятора гидроблока ABS/VDC/EBB с контролем давления тормозной жидкости в контурах.",
-      conditionsRu: ["Автомобиль неподвижен", "Селектор в P", "Нога на педали тормоза (см. подсказки)"],
-      risk: "actuator",
-      monitorDids: [
-        { didHex: "1001", labelRu: "Давление главного тормозного цилиндра" },
-        { didHex: "28C4", labelRu: "Давление переднего правого контура FR" },
-        { didHex: "28C5", labelRu: "Давление переднего левого контура FL" },
-      ],
-    },
-  ],
-  "752": [
-    {
-      id: "biu-act-lock",
-      nameEn: "Lock actuator LOCK output",
-      nameRu: "Привод замков дверей — ЗАКРЫТЬ (LOCK output)",
-      txHex: "752",
-      rxHex: "75A",
-      explanationRu:
-        "Принудительная подача команды запирания всех дверных актуаторов через блок управления кузовом BIU.",
-      conditionsRu: ["Зажигание IG ON", "Двери закрыты или защёлкнуты", "Ключ не оставлять внутри"],
-      risk: "actuator",
-      onPayloads: ["2F107A0301"],
-      offPayloads: ["2F107A00"],
-      monitorDids: [{ didHex: "107A", labelRu: "Статус концевиков и замков дверей" }],
-    },
-    {
-      id: "biu-act-unlock",
-      nameEn: "All seat UNLOCK output",
-      nameRu: "Привод замков дверей — ОТКРЫТЬ ВСЕ (UNLOCK output)",
-      txHex: "752",
-      rxHex: "75A",
-      explanationRu: "Принудительное отпирание всех замков дверей для проверки проводки и актуаторов.",
-      conditionsRu: ["Зажигание IG ON"],
-      risk: "actuator",
-      onPayloads: ["2F107A0302"],
-      offPayloads: ["2F107A00"],
-      monitorDids: [{ didHex: "107A", labelRu: "Статус концевиков дверей" }],
-    },
-    {
-      id: "biu-act-trunk",
-      nameEn: "R gate/trunk UNLOCK output",
-      nameRu: "Замок крышки багажника / 5-й двери (Trunk UNLOCK output)",
-      txHex: "752",
-      rxHex: "75A",
-      explanationRu: "Тестовый импульс на соленоид отпирания крышки багажника или пятой двери.",
-      conditionsRu: ["Зажигание IG ON", "Пространство за крышкой багажника свободно"],
-      risk: "actuator",
-      monitorDids: [{ didHex: "107A", labelRu: "Статус концевика багажника и дверей" }],
-    },
-    {
-      id: "biu-act-shift-lock",
-      nameEn: "Shift lock solenoid output",
-      nameRu: "Соленоид блокировки селектора КПП (Shift lock solenoid)",
-      txHex: "752",
-      rxHex: "75A",
-      explanationRu: "Проверка срабатывания блокировки селектора АКПП/CVT при нажатии тормоза.",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      risk: "actuator",
-      monitorDids: [{ didHex: "101B", labelRu: "Напряжение питания BIU" }],
-    },
-    {
-      id: "biu-act-horn",
-      nameEn: "Horn Output",
-      nameRu: "Звуковой сигнал (Horn Output)",
-      txHex: "752",
-      rxHex: "75A",
-      explanationRu: "Кратковременное включение реле звукового сигнала для проверки цепи от BIU.",
-      conditionsRu: ["Зажигание IG ON"],
-      risk: "actuator",
-      monitorDids: [{ didHex: "101B", labelRu: "Напряжение питания BIU" }],
-    },
-    {
-      id: "biu-act-mirror-ind",
-      nameEn: "Door mirror indicator active test",
-      nameRu: "Повторители/индикаторы в боковых зеркалах (Mirror indicator)",
-      txHex: "752",
-      rxHex: "75A",
-      explanationRu: "Проверка ламп поворотников и индикаторов слепых зон в наружных зеркалах заднего вида.",
-      conditionsRu: ["Зажигание IG ON"],
-      risk: "actuator",
-      monitorDids: [{ didHex: "1061", labelRu: "Выход освещения LH" }],
-    },
-  ],
-  "783": [
-    {
-      id: "met-act-gauges",
-      nameEn: "Speedometer / Tachometer / Fuel & Temp Gauge Sweep",
-      nameRu: "Тест стрелок, дисплея, контрольных ламп и зуммера приборки",
-      txHex: "783",
-      rxHex: "78B",
-      explanationRu:
-        "Проверка индикации комбинации приборов (подсветка, датчики полубаков, питание). Внимание: конфигурация региона в отдельном сервисе.",
-      conditionsRu: ["Зажигание IG ON", "Автомобиль неподвижен"],
-      risk: "safe",
-      monitorDids: [
-        { didHex: "101B", labelRu: "Напряжение питания приборки" },
-        { didHex: "1062", labelRu: "Яркость подсветки (Dimmer)" },
-        { didHex: "1041", labelRu: "Датчик топлива основной (LH)" },
-        { didHex: "1042", labelRu: "Датчик топлива дополнительный (RH)" },
-      ],
-    },
-  ],
-  "7C4": [
-    {
-      id: "ac-act-blower",
-      nameEn: "Blower Fan & Mode/Mix Actuators",
-      nameRu: "Тест вентилятора отопителя и заслонок климата",
-      txHex: "7C4",
-      rxHex: "7CC",
-      explanationRu:
-        "Контроль текущей скорости мотора печки, положения заслонок смешивания/обдува и электромагнитного клапана компрессора.",
-      conditionsRu: ["Зажигание IG ON"],
-      risk: "safe",
-      monitorDids: [
-        { didHex: "123C", labelRu: "Скорость вентилятора Blower" },
-        { didHex: "122D", labelRu: "Заслонка смешивания водителя" },
-        { didHex: "122E", labelRu: "Заслонка смешивания пассажира" },
-        { didHex: "122F", labelRu: "Заслонка направления обдува Mode" },
-        { didHex: "1230", labelRu: "Заслонка рециркуляции" },
-        { didHex: "1250", labelRu: "Ток соленоида компрессора A/C" },
-      ],
-    },
-  ],
-  "747": [
-    {
-      id: "lt-act-srh-right",
-      nameEn: "Right Steering Responsive Headlight",
-      nameRu: "Поворот правой фары SRH (Right Steering Responsive Headlight)",
-      txHex: "747",
-      rxHex: "74F",
-      explanationRu:
-        "Проверка привода поворота и корректора правой адаптивной фары SRH / ADB.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель запущен, если линза не реагирует (см. SSM4)", "Автомобиль неподвижен"],
-      risk: "actuator",
-      onPayloads: ["31010201"],
-      monitorDids: [
-        { didHex: "1036", labelRu: "Угол поворота правой фары (°)" },
-        { didHex: "1021", labelRu: "Передний датчик высоты кузова (В)" },
-      ],
-    },
-    {
-      id: "lt-act-srh-left",
-      nameEn: "Left Steering Responsive Headlight",
-      nameRu: "Поворот левой фары SRH (Left Steering Responsive Headlight)",
-      txHex: "747",
-      rxHex: "74F",
-      explanationRu:
-        "Проверка привода поворота и корректора левой адаптивной фары SRH / ADB.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель запущен при необходимости", "Автомобиль неподвижен"],
-      risk: "actuator",
-      onPayloads: ["31010202"],
-      monitorDids: [
-        { didHex: "1035", labelRu: "Угол поворота левой фары (°)" },
-        { didHex: "1022", labelRu: "Задний датчик высоты кузова (В)" },
-      ],
-    },
-  ],
-  "786": [
-    {
-      id: "rab-act-buzzer",
-      nameEn: "RAB Buzzer & Sonar Output",
-      nameRu: "Зуммер и индикация задних сонаров RAB",
-      txHex: "786",
-      rxHex: "78E",
-      explanationRu:
-        "Принудительная проверка зуммера предупреждения о препятствии сзади и считывание показаний 4 датчиков бампера.",
-      conditionsRu: ["Зажигание IG ON", "Датчики бампера чистые"],
-      risk: "actuator",
-      onPayloads: ["2F10340301"],
-      offPayloads: ["2F103400"],
-      monitorDids: [
-        { didHex: "10A7", labelRu: "Дистанция / статус сонара RL" },
-        { didHex: "10A8", labelRu: "Дистанция / статус сонара RCL" },
-        { didHex: "10A9", labelRu: "Дистанция / статус сонара RCR" },
-        { didHex: "10AA", labelRu: "Дистанция / статус сонара RR" },
-      ],
-    },
-  ],
-};
-
-// ---------------------------------------------------------------------------
-// SSM4 Work Support Catalog (strictly excluding Meter/EyeSight/Immo service items!)
-// ---------------------------------------------------------------------------
-const WORK_SUPPORT_BY_SYSTEM_ID: Record<string, readonly SubaruWorkSupportItem[]> = {
-  "sys-egi": [
-    {
-      id: "egi-simple-roughness",
-      nameEn: "Simple Roughness Monitor",
-      nameRu: "Простой монитор пропусков зажигания по цилиндрам",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "inspection",
-      srpRef: "EGI Work Support",
-      explanationRu:
-        "Считывает счётчики неравномерности вращения коленвала по каждому цилиндру (#1–#4/#6) в реальном времени для поиска пропусков зажигания.",
-      conditionsRu: ["Двигатель прогрет и работает на холостом ходу", "Селектор в P/N"],
-      payloads: ["22110B", "22110C", "22110D", "22110E", "22110F", "221110"],
-      liveDids: [
-        { didHex: "110B", labelRu: "Цилиндр #1" },
-        { didHex: "110C", labelRu: "Цилиндр #2" },
-        { didHex: "110D", labelRu: "Цилиндр #3" },
-        { didHex: "110E", labelRu: "Цилиндр #4" },
-      ],
-    },
-    {
-      id: "egi-high-grade-roughness",
-      nameEn: "High Grade Roughness Monitor (pre-misfire detection)",
-      nameRu: "Расширенный монитор неравномерности по цилиндрам (High Grade)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "inspection",
-      srpRef: "EGI Work Support",
-      explanationRu:
-        "Высокочувствительный счётчик микро-пропусков до появления ошибки P030x.",
-      conditionsRu: ["Двигатель работает на ХХ или под лёгкой нагрузкой"],
-      payloads: ["222021", "222022", "222023", "222024", "222025", "222026", "222027"],
-      liveDids: [
-        { didHex: "2021", labelRu: "Монитор цилиндра #1" },
-        { didHex: "2022", labelRu: "Монитор цилиндра #2" },
-        { didHex: "2023", labelRu: "Монитор цилиндра #3" },
-        { didHex: "2024", labelRu: "Монитор цилиндра #4" },
-      ],
-    },
-    {
-      id: "egi-clear-memory-2",
-      nameEn: "Clear Memory 2 (Fuel / Throttle / IAM Reset)",
-      nameRu: "Сброс адаптаций ДВС и дросселя (Clear Memory 2)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "reset",
-      srpRef: "PU-044 / PU-077 / APS-001.srp",
-      explanationRu:
-        "Сбрасывает долгосрочные топливные коррекции (LTFT), обучение дроссельной заслонки ETCS и коэффициент детонации IAM после чистки дросселя или ремонта.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен", "Педаль газа отпущена"],
-      serviceActionId: "ecm-Clear-learned",
-      confirmRequired: true,
-    },
-    {
-      id: "egi-avcs-ewg-learning",
-      nameEn: "Save AVCS Learning & EWG Inspection",
-      nameRu: "Обучение фазовращателей AVCS и электронного вестгейта EWG",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "learning",
-      srpRef: "PU-063 / PU-072 / PU-073.srp",
-      explanationRu:
-        "Опрашивает обученные углы AVCS (впуск/выпуск), положение штока электронного вестгейта и запускает рутины сохранения обучения.",
-      conditionsRu: ["Двигатель прогрет (> 75 °C)", "Селектор в P"],
-      serviceActionId: "ecm-avcs-learning",
-      confirmRequired: true,
-    },
-    {
-      id: "egi-injector-pump",
-      nameEn: "Injector Compensation Codes & HPFP Check",
-      nameRu: "Коды форсунок и обучение ТНВД",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "inspection",
-      srpRef: "PU-030..041.srp",
-      explanationRu:
-        "Считывает калибровочные коды форсунок прямого впрыска / дизеля и параметры обучения топливного насоса высокого давления.",
-      conditionsRu: ["Зажигание IG ON"],
-      serviceActionId: "ecm-injector-check",
-    },
-    {
-      id: "egi-gpf-dpf",
-      nameEn: "GPF / DPF Inspection & Service Reset",
-      nameRu: "Инспекция и сервисные рутины сажевого фильтра GPF / DPF",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "inspection",
-      srpRef: "PU-042 / PU-067 / PU-076 / PU-078.srp",
-      explanationRu:
-        "Считывает заполнение фильтра GPF/DPF и запускает сервисный сброс после замены или регенерации.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен"],
-      serviceActionId: "ecm-dpf-gpf-reset",
-      confirmRequired: true,
-    },
-    {
-      id: "egi-iss-battery-reset",
-      nameEn: "Auto Start-Stop Battery Adaptation Reset",
-      nameRu: "Сброс адаптации АКБ Auto Start-Stop после замены",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "reset",
-      srpRef: "ISS-001..009.srp",
-      explanationRu:
-        "Сбрасывает историю старения и ёмкости аккумулятора EFB/AGM в системе Start-Stop.",
-      conditionsRu: ["Новый или полностью заряженный АКБ", "Зажигание IG ON", "Двигатель заглушен"],
-      serviceActionId: "iss-battery-reset",
-      confirmRequired: true,
-    },
-    {
-      id: "egi-entry-vin",
-      nameEn: "Check / Read Entry VIN",
-      nameRu: "Чтение VIN, записанного в ЭБУ двигателя (Entry VIN)",
-      txHex: "7E0",
-      rxHex: "7E8",
-      category: "read",
-      srpRef: "PU-029.srp",
-      explanationRu: "Проверяет VIN, записанный в памяти ЭБУ двигателя (ECM).",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["0902", "22F190"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-tm": [
-    {
-      id: "tm-clear-at-learning",
-      nameEn: "Clear AT learning value",
-      nameRu: "Сброс таблицы адаптации вариатора (Clear AT learning value)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      category: "reset",
-      srpRef: "PU-027 / PU-028 / PU-044 / PU-077.srp",
-      explanationRu:
-        "Очищает накопленные адаптации давлений и сцепления F&R в TCM. Обязательно после ремонта гидроблока, замены масла с переобучением или замены соленоидов.",
-      conditionsRu: ["Селектор в P", "Зажигание IG ON, двигатель заглушен", "Стояночный тормоз затянут"],
-      serviceActionId: "tcm-at-learning-clear",
-      confirmRequired: true,
-    },
-    {
-      id: "tm-at-learning-mode",
-      nameEn: "AT learning mode",
-      nameRu: "Режим обучения вариатора (AT learning mode)",
-      txHex: "7E1",
-      rxHex: "7E9",
-      category: "learning",
-      srpRef: "PU-034..038.srp",
-      explanationRu:
-        "Запускает штатную калибровку точек схватывания, линейного давления и нейтрали вариатора Lineartronic.",
-      conditionsRu: [
-        "Температура жидкости CVTF строго 65–85 °C (проконтролируйте ниже!)",
-        "Педаль тормоза нажата до упора",
-        "Руль прямо, климат и фары выключены",
-      ],
-      serviceActionId: "tcm-at-learning-start",
-      liveDids: [
-        { didHex: "1017", labelRu: "Температура CVTF (датчик 1)" },
-        { didHex: "10D2", labelRu: "Температура CVTF (датчик 2)" },
-        { didHex: "1243", labelRu: "Статус обучения AT Learning" },
-      ],
-      confirmRequired: true,
-    },
-    {
-      id: "tm-rear-diff-inspection",
-      nameEn: "Rear differential inspection mode",
-      nameRu: "Режим инспекции заднего дифференциала",
-      txHex: "7E1",
-      rxHex: "7E9",
-      category: "inspection",
-      srpRef: "PU-034..038 / Rear Diff Mode",
-      explanationRu:
-        "Переводит муфту полного привода в сервисный режим для проверки заднего дифференциала или динамометрического стенда.",
-      conditionsRu: ["Автомобиль на подъёмнике или на ровной площадке", "Селектор в P", "Зажигание IG ON"],
-      payloads: ["2212B8", "31017002", "31017003"],
-      liveDids: [
-        { didHex: "12B8", labelRu: "Режим полного привода AWD" },
-        { didHex: "10C9", labelRu: "Скважность муфты 4WD (%)" },
-      ],
-      confirmRequired: true,
-    },
-    {
-      id: "tm-awd-switching",
-      nameEn: "AWD ON/OFF switching mode",
-      nameRu: "Инспекция и переключение режима AWD ON/OFF",
-      txHex: "7E1",
-      rxHex: "7E9",
-      category: "inspection",
-      srpRef: "TCM AWD Inspection",
-      explanationRu:
-        "Считывает режим управления муфтой полного привода (AWD Mode), заданный и фактический ток соленоида муфты.",
-      conditionsRu: ["Зажигание IG ON", "Селектор в P"],
-      payloads: ["2212B8", "2210C9", "2212B4", "2212B5"],
-      stopOnWriteSuccess: false,
-      liveDids: [
-        { didHex: "12B8", labelRu: "Режим AWD" },
-        { didHex: "12B4", labelRu: "Целевой ток AWD" },
-        { didHex: "12B5", labelRu: "Фактический ток AWD" },
-      ],
-    },
-    {
-      id: "tm-start-count",
-      nameEn: "Start count reading (ECU to SSM) & EOP Check",
-      nameRu: "Чтение счётчика пусков Start-Stop и инспекция EOP",
-      txHex: "7E1",
-      rxHex: "7E9",
-      category: "read",
-      srpRef: "ISS / EOP Work Support",
-      explanationRu:
-        "Считывает счётчик циклов старт-стоп, параметры АКБ Start-Stop (SOC, напряжение, сопротивление) и статус электромаслонасоса EOP.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22146F", "221470", "221472", "221473", "22126C", "2212E4", "2212E5"],
-      stopOnWriteSuccess: false,
-      liveDids: [
-        { didHex: "1472", labelRu: "Заряд АКБ SOC (%)" },
-        { didHex: "126C", labelRu: "Статус EOP" },
-      ],
-    },
-  ],
-  "sys-bc": [
-    {
-      id: "bc-vdc-midpoint",
-      nameEn: "VDC Sensor Midpoint Setting Mode",
-      nameRu: "Калибровка нуля датчика угла руля и G-сенсора (VDC Midpoint)",
-      txHex: "7B0",
-      rxHex: "7B8",
-      category: "calibration",
-      srpRef: "ABS-001..004 / ABS-034..036.srp",
-      explanationRu:
-        "Обучает нулевую точку датчика угла рулевого колеса (SAS), датчика рыскания и продольного/поперечного ускорения в блоке ABS/VDC.",
-      conditionsRu: [
-        "Автомобиль на ровной горизонтальной площадке",
-        "Руль и передние колёса выставлены строго прямо (0.0°)",
-        "Селектор в P, двигатель работает на ХХ или IG ON",
-      ],
-      serviceActionId: "vdc-steering-zero",
-      confirmRequired: true,
-    },
-    {
-      id: "bc-epb-release",
-      nameEn: "Brake Maintenance Mode — Release (Pad Exchange)",
-      nameRu: "Разведение задних колодок электроручника EPB (сервисный режим)",
-      txHex: "7B0",
-      rxHex: "7B8",
-      category: "calibration",
-      srpRef: "ABS-010 / ABS-032 / ABS-038 / ABS-039.srp",
-      explanationRu:
-        "Отводит электромоторы задних суппортов EPB в сервисное положение для безопасной замены задних тормозных колодок и дисков.",
-      conditionsRu: [
-        "Колёса зафиксированы противооткатными упорами!",
-        "Селектор в P, педаль тормоза отпущена",
-        "Зажигание IG ON",
-      ],
-      serviceActionId: "epb-pad-release",
-      confirmRequired: true,
-    },
-    {
-      id: "bc-epb-return",
-      nameEn: "Brake Maintenance Mode — Return (Finish Replacement)",
-      nameRu: "Сведение задних колодок электроручника EPB (выход из сервиса)",
-      txHex: "7B0",
-      rxHex: "7B8",
-      category: "calibration",
-      srpRef: "ABS-010 / ABS-032 / ABS-038 / ABS-039.srp",
-      explanationRu:
-        "Возвращает поршни задних суппортов EPB в рабочее положение после установки новых колодок.",
-      conditionsRu: ["Новые колодки и суппорты полностью собраны", "Зажигание IG ON"],
-      serviceActionId: "epb-pad-return",
-      confirmRequired: true,
-    },
-    {
-      id: "bc-epb-stroke-cal",
-      nameEn: "EPB Stroke / Force Calibration",
-      nameRu: "Калибровка хода и усилия затяжки электроручника EPB",
-      txHex: "7B0",
-      rxHex: "7B8",
-      category: "calibration",
-      srpRef: "ABS-033 / ABS-040..045.srp",
-      explanationRu: "Выполняет цикл адаптации хода привода и усилия прижатия колодок EPB.",
-      conditionsRu: ["Колодки сведены, нажмите тормоз 2–3 раза перед калибровкой"],
-      serviceActionId: "epb-stroke-cal",
-      confirmRequired: true,
-    },
-    {
-      id: "bc-ebb-air-bleeding",
-      nameEn: "Air Bleeding Mode / EBB Hydraulic Bleeding",
-      nameRu: "Прокачка тормозной системы ABS / EBB (Air Bleeding Mode)",
-      txHex: "7B0",
-      rxHex: "7B8",
-      category: "calibration",
-      srpRef: "EBB-001..009.srp",
-      explanationRu:
-        "Открывает клапаны модулятора ABS/VDC/EBB для удаления воздуха из контуров при замене тормозной жидкости или блока EBB.",
-      conditionsRu: ["Автомобиль неподвижен, уровень тормозной жидкости в бачке Макс.", "Зажигание IG ON"],
-      serviceActionId: "ebb-air-bleeding",
-      confirmRequired: true,
-    },
-  ],
-  "sys-ebb": [
-    {
-      id: "ebb-bleeding-direct",
-      nameEn: "EBB Air Bleeding & Hydraulic Check",
-      nameRu: "Прокачка контура электробустера тормозов EBB",
-      txHex: "717",
-      rxHex: "71F",
-      category: "calibration",
-      srpRef: "EBB-001..009.srp",
-      explanationRu: "Выполняет опрос давлений EBB и сервисные процедуры прокачки гидравлического контура.",
-      conditionsRu: ["Зажигание IG ON", "Уровень тормозной жидкости проверен"],
-      serviceActionId: "ebb-air-bleeding",
-      confirmRequired: true,
-    },
-  ],
-  "sys-ps": [
-    {
-      id: "ps-angle-read",
-      nameEn: "Steering Angle Sensor Live Check",
-      nameRu: "Контроль датчика угла поворота руля",
-      txHex: "746",
-      rxHex: "74E",
-      category: "read",
-      srpRef: "EPS-001.srp",
-      explanationRu:
-        "Считывает текущий угол руля (0.1°), момент торсиона, ток электромотора и напряжение ЭУР. Калибровка нуля выполняется в блоке Brake Control.",
-      conditionsRu: ["Зажигание IG ON", "Для калибровки нуля перейдите в Brake Control (BC)"],
-      payloads: ["221041", "22103E", "22103A", "22102C"],
-      stopOnWriteSuccess: false,
-      liveDids: [{ didHex: "1041", labelRu: "Угол руля (°)" }],
-    },
-  ],
-  "sys-sas": [
-    {
-      id: "sas-angle-read",
-      nameEn: "Steering Angle Live Inspection",
-      nameRu: "Инспекция угла поворота руля SAS",
-      txHex: "7B3",
-      rxHex: "7BB",
-      category: "read",
-      explanationRu: "Проверяет идентификацию датчика SAS и выходной сигнал перед выставлением нуля в блоке VDC.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["22F18E", "22F197"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  // EyeSight: STRICTLY excludes `Selection of Parameter` (ADA-031) & `Confirm on Parameter` (ADA-032)!
-  "sys-es": [
-    {
-      id: "es-clear-alk-learning",
-      nameEn: "Clear Active Lane Keep System Learning Value",
-      nameRu: "Сброс обучения системы удержания в полосе (Active Lane Keep)",
-      txHex: "787",
-      rxHex: "78F",
-      category: "reset",
-      srpRef: "ADA-030.srp",
-      explanationRu:
-        "Очищает накопленные адаптации центрирования в полосе Active Lane Keep System. Выполняется после сход-развала или замены лобового стекла.",
-      conditionsRu: [
-        "Зажигание IG ON, двигатель заглушен",
-        "Селектор в P",
-        "Автоматически снимается фильтр CGW и запрашивается SecurityAccess",
-      ],
-      payloads: ["31012003", "31022003"],
-      requireCgwFilterRemove: true,
-      confirmRequired: true,
-    },
-    {
-      id: "es-forced-heater-fan",
-      nameEn: "Forced Drive of Heater and Fan",
-      nameRu: "Принудительная проверка обогрева стекла и вентилятора EyeSight",
-      txHex: "787",
-      rxHex: "78F",
-      category: "inspection",
-      srpRef: "ADA-034 / ADA-035 / ADA-036.srp",
-      explanationRu:
-        "Запускает принудительный тест нагревательного элемента зоны стереокамеры и вентилятора охлаждения корпуса EyeSight.",
-      conditionsRu: ["Зажигание IG ON", "Двигатель заглушен"],
-      payloads: ["31012004", "31012005", "31012007"],
-      requireCgwFilterRemove: true,
-      confirmRequired: true,
-    },
-    {
-      id: "es-clear-adjustment",
-      nameEn: "Clear adjustment value",
-      nameRu: "Сброс калибровочных значений камеры EyeSight (Clear adjustment value)",
-      txHex: "787",
-      rxHex: "78F",
-      category: "reset",
-      srpRef: "ADA-040 / ADA-041.srp",
-      explanationRu:
-        "Сбрасывает сохранённую статическую/динамическую калибровку стереокамеры перед проведением новой калибровки на мишени или дороге.",
-      conditionsRu: [
-        "ВНИМАНИЕ: после сброса потребуется повторная калибровка камеры!",
-        "Зажигание IG ON, двигатель заглушен",
-      ],
-      payloads: ["31011104", "31011105"],
-      requireCgwFilterRemove: true,
-      confirmRequired: true,
-    },
-    {
-      id: "es-camera-all-adjustment",
-      nameEn: "Camera All Adjustment Mode (Replacement / Removal)",
-      nameRu: "Режим общей калибровки и статуса камеры EyeSight",
-      txHex: "787",
-      rxHex: "78F",
-      category: "calibration",
-      srpRef: "ADA-004 / ADA-007.srp",
-      explanationRu:
-        "Опрашивает регистры выравнивания оптических осей, углов тангажа/крена/рыскания и статуса замены камеры.",
-      conditionsRu: ["Зажигание IG ON", "Лобовое стекло чистое"],
-      payloads: ["224021", "224100", "224101", "224102", "224103", "22F18E"],
-      stopOnWriteSuccess: false,
-      requireCgwFilterRemove: true,
-    },
-    {
-      id: "es-all-init",
-      nameEn: "EyeSight All Initialization",
-      nameRu: "Полная инициализация EyeSight (All Initialization)",
-      txHex: "787",
-      rxHex: "78F",
-      category: "learning",
-      srpRef: "ADA-010 / ADA-011 / ADA-024.srp",
-      explanationRu:
-        "Запускает общую сервисную инициализацию контроллера EyeSight (без изменения регионального Option Code).",
-      conditionsRu: ["Зажигание IG ON, двигатель заглушен", "Селектор в P"],
-      payloads: ["31012002", "31011103"],
-      requireCgwFilterRemove: true,
-      confirmRequired: true,
-    },
-    {
-      id: "es-precrash-history",
-      nameEn: "Pre-Crash / AEB Operation History",
-      nameRu: "История срабатываний экстренного торможения Pre-Crash / AEB",
-      txHex: "787",
-      rxHex: "78F",
-      category: "read",
-      srpRef: "ADA-033.srp",
-      explanationRu:
-        "Считывает записи об активациях системы экстренного торможения Pre-Crash Braking из памяти EyeSight.",
-      conditionsRu: ["Зажигание IG ON"],
-      serviceActionId: "eyesight-precrash-history",
-    },
-  ],
-  "sys-fsc": [
-    {
-      id: "fsc-camera-check",
-      nameEn: "Front & Side Camera Adjustment Status",
-      nameRu: "Инспекция и калибровка передней / боковой камер (Multi View)",
-      txHex: "701",
-      rxHex: "709",
-      category: "calibration",
-      srpRef: "FSC-001..012.srp",
-      explanationRu:
-        "Читает статус калибровки передней и боковых камер кругового обзора Multi View Monitor.",
-      conditionsRu: ["Зажигание IG ON", "Двери и зеркала в штатном положении"],
-      payloads: ["221023", "221028", "22102C", "22F18E"],
-      stopOnWriteSuccess: false,
-      requireCgwFilterRemove: true,
-    },
-  ],
-  "sys-fcrr": [
-    {
-      id: "fcrr-radar-cal",
-      nameEn: "Front Corner Radar (RH) Alignment",
-      nameRu: "Проверка и калибровка правого углового радара FCRR",
-      txHex: "790",
-      rxHex: "798",
-      category: "calibration",
-      srpRef: "FCR-001..004.srp",
-      explanationRu: "Проверяет углы юстировки правого переднего углового радара.",
-      conditionsRu: ["Автомобиль на ровной площадке"],
-      serviceActionId: "fcr-bsd-radar-cal",
-    },
-  ],
-  "sys-fcrl": [
-    {
-      id: "fcrl-radar-cal",
-      nameEn: "Front Corner Radar (LH) Alignment",
-      nameRu: "Проверка и калибровка левого углового радара FCRL",
-      txHex: "791",
-      rxHex: "799",
-      category: "calibration",
-      srpRef: "FCR-001..004.srp",
-      explanationRu: "Проверяет углы юстировки левого переднего углового радара.",
-      conditionsRu: ["Автомобиль на ровной площадке"],
-      serviceActionId: "fcr-bsd-radar-cal",
-    },
-  ],
-  "sys-rvdr": [
-    {
-      id: "rvdr-check",
-      nameEn: "SRVD Rear Radar (RH) Inspection",
-      nameRu: "Диагностика правого радара слепых зон BSD/RCTA (RVDR)",
-      txHex: "743",
-      rxHex: "74B",
-      category: "inspection",
-      srpRef: "FCR-001..004.srp",
-      explanationRu: "Считывает углы отклонения и статус калибровки заднего правого радара SRVD.",
-      conditionsRu: ["Задний бампер чистый, без металлических наклеек"],
-      serviceActionId: "fcr-bsd-radar-cal",
-    },
-  ],
-  "sys-rvdl": [
-    {
-      id: "rvdl-check",
-      nameEn: "SRVD Rear Radar (LH) Inspection",
-      nameRu: "Диагностика левого радара слепых зон BSD/RCTA (RVDL)",
-      txHex: "742",
-      rxHex: "74A",
-      category: "inspection",
-      srpRef: "FCR-001..004.srp",
-      explanationRu: "Считывает углы отклонения и статус калибровки заднего левого радара SRVD.",
-      conditionsRu: ["Задний бампер чистый"],
-      serviceActionId: "fcr-bsd-radar-cal",
-    },
-  ],
-  // Meter: STRICTLY excludes Read/Write Control module setting & ECU Configuration (in /tools/subaru-coding)!
-  "sys-met": [],
-  "sys-ccu": [
-    {
-      id: "ccu-avn-diag",
-      nameEn: "Cockpit / Headunit (AVN CP1) Self-Diagnosis",
-      nameRu: "Диагностика мультимедиа и навигации Harman CP1 / AVN",
-      txHex: "7D0",
-      rxHex: "7D8",
-      category: "inspection",
-      srpRef: "AVN-001..003.srp",
-      explanationRu:
-        "Считывает статус антенн GPS/FM/DAB, шины мультимедиа и запускает самопроверку головного устройства.",
-      conditionsRu: ["Зажигание IG ON, мультимедиа включена"],
-      serviceActionId: "avn-headunit-diag",
-    },
-  ],
-  "sys-biu": [
-    {
-      id: "biu-lan-check",
-      nameEn: "LAN Connection Unit Registration / Bus Status",
-      nameRu: "Статус зарегистрированных узлов LAN и счётчика зажигания BIU",
-      txHex: "752",
-      rxHex: "75A",
-      category: "read",
-      srpRef: "BIU Work Support",
-      explanationRu: "Проверяет питание BIU, счётчик зажигания IG и идентификацию блока кузова.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "22101E", "22107A", "22F18E"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-tpm": [
-    {
-      id: "tpm-receiver-check",
-      nameEn: "TPMS Receiver & Sensor Pressure Check",
-      nameRu: "Опрос приёмника TPMS и давления в 4 колёсах",
-      txHex: "753",
-      rxHex: "75B",
-      category: "inspection",
-      srpRef: "TPM-001 / TPM-003.srp",
-      explanationRu:
-        "Считывает давление по четырём шинам (FL, FR, RR, RL), статусы батареек и ID датчиков TPMS.",
-      conditionsRu: ["Зажигание IG ON", "Для пробуждения датчиков может потребоваться движение или давление > 150 kPa"],
-      serviceActionId: "tpms-read-id-status",
-    },
-  ],
-  "sys-prg": [
-    {
-      id: "prg-status-read",
-      nameEn: "Power Rear Gate Status & Obstruction Check",
-      nameRu: "Статус электропривода крышки багажника и датчиков препятствий",
-      txHex: "757",
-      rxHex: "75F",
-      category: "read",
-      srpRef: "PRG Work Support",
-      explanationRu: "Считывает положение крышки багажника, питание привода и статусы препятствий.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "221038", "22F18E", "22F197"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-seat": [
-    {
-      id: "seat-memory-read",
-      nameEn: "Power Seat Memory Backup Read",
-      nameRu: "Чтение памяти положений водительского сиденья (PSM)",
-      txHex: "754",
-      rxHex: "75C",
-      category: "read",
-      srpRef: "PSM-001..004.srp",
-      explanationRu: "Опрашивает регистры положений памяти сиденья водителя.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "221039", "22103A", "22F18E"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-mird": [
-    {
-      id: "mird-memory-read",
-      nameEn: "Door Mirror Memory Backup Read",
-      nameRu: "Чтение памяти бокового зеркала водителя (DMI)",
-      txHex: "721",
-      rxHex: "729",
-      category: "read",
-      srpRef: "DMI-001..004.srp",
-      explanationRu: "Опрашивает регистры памяти положения зеркала водителя.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "221056", "22F18E"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-ac": [
-    {
-      id: "ac-actuator-init",
-      nameEn: "Air Conditioner Actuator / Flap Initialization",
-      nameRu: "Калибровка сервоприводов заслонок климата (Auto A/C)",
-      txHex: "7C4",
-      rxHex: "7CC",
-      category: "calibration",
-      srpRef: "AC-002..009.srp",
-      explanationRu:
-        "Выполняет калибровку крайних положений заслонок смешивания и распределения потоков воздуха.",
-      conditionsRu: ["Зажигание IG ON", "Выполняется после снятия печки или замены моторчиков заслонок"],
-      serviceActionId: "ac-flap-init",
-      confirmRequired: true,
-    },
-  ],
-  "sys-ab": [
-    {
-      id: "ab-system-data",
-      nameEn: "Airbag System Data (Squibs, ODS & VIN Status)",
-      nameRu: "Инспекция сопротивлений пиропатронов, ремней и датчика пассажира ODS",
-      txHex: "780",
-      rxHex: "788",
-      category: "read",
-      srpRef: "AB-001..008.srp",
-      explanationRu:
-        "Только чтение! Считывает статусы цепей подушек безопасности, преднатяжителей ремней, датчика присутствия пассажира ODS и статус блока.",
-      conditionsRu: ["Зажигание IG ON", "Безопасная инспекция без изменения памяти SRS"],
-      payloads: ["22101B", "221046", "221047", "221048", "221049", "22F18E"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-lt": [
-    {
-      id: "lt-srh-zero",
-      nameEn: "SRH / ADB Headlight Auto-Leveling Zero Initialization",
-      nameRu: "Инициализация нулевого уровня корректора и поворотных фар SRH / ADB",
-      txHex: "747",
-      rxHex: "74F",
-      category: "calibration",
-      srpRef: "LCT-001..003.srp",
-      explanationRu:
-        "Записывает нулевое положение датчиков высоты кузова и поворотных линз SRH/ADB после замены фар, рычагов подвески или датчика кузова.",
-      conditionsRu: ["Автомобиль на ровной площадке, салон и багажник пусты", "Руль прямо (0.0°)", "Зажигание IG ON"],
-      serviceActionId: "srh-headlight-zero",
-      confirmRequired: true,
-    },
-  ],
-  "sys-rab": [
-    {
-      id: "rab-history",
-      nameEn: "RAB Sonar Calibration Check & Braking History",
-      nameRu: "Проверка задних сонаров и истории срабатываний автоторможения RAB",
-      txHex: "786",
-      rxHex: "78E",
-      category: "inspection",
-      srpRef: "RAB-001..003.srp",
-      explanationRu: "Считывает состояние 4 задних ультразвуковых датчиков и историю срабатываний RAB.",
-      conditionsRu: ["Зажигание IG ON", "Датчики в заднем бампере очищены"],
-      serviceActionId: "rab-sonar-history",
-    },
-  ],
-  "sys-dmn": [
-    {
-      id: "dmn-profiles",
-      nameEn: "DriverFocus DMS Camera Status & Profiles",
-      nameRu: "Опрос инфракрасной камеры DriverFocus и профилей водителей",
-      txHex: "704",
-      rxHex: "70C",
-      category: "inspection",
-      srpRef: "DMS-001..003.srp",
-      explanationRu: "Считывает диагностические регистры камеры мониторинга усталости и распознавания лица.",
-      conditionsRu: ["Зажигание IG ON"],
-      serviceActionId: "dms-seat-memory-read",
-    },
-  ],
-  "sys-tlm": [
-    {
-      id: "tlm-dcm-status",
-      nameEn: "Telematics DCM / eCall & Antenna Check",
-      nameRu: "Диагностика телематики Starlink DCM / кнопки SOS",
-      txHex: "776",
-      rxHex: "77E",
-      category: "inspection",
-      srpRef: "TLM-048..051.srp",
-      explanationRu: "Проверяет статус модема DCM, резервной батареи eCall и антенн.",
-      conditionsRu: ["Зажигание IG ON"],
-      serviceActionId: "tlm-dcm-diag",
-    },
-  ],
-  "sys-cgtw": [
-    {
-      id: "cgtw-mac-status",
-      nameEn: "Central Gateway & MAC Bus Status Check",
-      nameRu: "Проверка Центрального шлюза CGW и MAC-статуса шины CAN",
-      txHex: "763",
-      rxHex: "76B",
-      category: "inspection",
-      srpRef: "CGW-001 / MAC-001..002.srp",
-      explanationRu:
-        "Считывает состояние шлюза CGTW и счётчики синхронизации межсетевых шин.",
-      conditionsRu: ["Зажигание IG ON"],
-      serviceActionId: "cgw-unlock-mac-check",
-    },
-  ],
-  // Immobilizer / Smart Key: STRICTLY excludes Key Registration / Deletion / ECM / Steering Lock / RES CM / TLM CM!
-  "sys-immb": [
-    {
-      id: "immb-power-check",
-      nameEn: "Immobilizer Power & Relay Status (Read-Only)",
-      nameRu: "Чтение питания и статуса реле зажигания (только чтение)",
-      txHex: "750",
-      rxHex: "769",
-      nTaHex: "C1",
-      category: "read",
-      explanationRu:
-        "Функции регистрации ключей и привязки модулей вынесены в отдельный сервис «Кодирование Subaru (IMMO / RES)». Здесь доступно только безопасное чтение питания и идентификации блока.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "221025", "22F18E", "22F197"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-smtc": [
-    {
-      id: "smtc-power-check",
-      nameEn: "Smart Access Power & Start Relay Status (Read-Only)",
-      nameRu: "Статус питания и кнопки Start/Stop (без регистрации ключей)",
-      txHex: "7B4",
-      rxHex: "7BC",
-      category: "read",
-      explanationRu:
-        "Регистрация смарт-ключей и привязка Remote Engine Start / Telematics CM выполняются в отдельном сервисе. Здесь доступно безопасное чтение питания.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "22103D", "22F18E"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-  "sys-smtp": [
-    {
-      id: "smtp-power-check",
-      nameEn: "Push-Button Power Supply Check (Read-Only)",
-      nameRu: "Проверка цепей питания ACC / IG1 / IG2 / Starter",
-      txHex: "7C1",
-      rxHex: "7C9",
-      category: "read",
-      explanationRu: "Контролирует состояние реле питания кнопки Start-Stop.",
-      conditionsRu: ["Зажигание IG ON"],
-      payloads: ["221021", "221028", "221029", "22102B", "22F18E"],
-      stopOnWriteSuccess: false,
-    },
-  ],
-};
 
 // ---------------------------------------------------------------------------
 // SSM4 F2 Cancel Code Specifications
@@ -2093,292 +960,6 @@ const CANCEL_CODES_BY_TX: Record<string, readonly SubaruCancelCodeSpec[]> = {
 };
 
 // ---------------------------------------------------------------------------
-// SSM4 F6 Customize Items per System (from SSM4 screenshots + safe UDS DIDs)
-// Note: Meter 12-col / °F->°C region items & EyeSight 35xx items are EXCLUDED.
-// ---------------------------------------------------------------------------
-const CUSTOMIZE_BY_SYSTEM_ID: Record<string, readonly SubaruCustomizeOptionSpec[]> = {
-  "sys-biu": [
-    {
-      id: "biu-cust-autolock",
-      nameEn: "Vehicle Automatic Door Lock",
-      nameRu: "Автоматическое запирание дверей",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "107A",
-      categoryRu: "Замки и безопасность (BIU)",
-      defaultText: "Vehicle Speed (по скорости)",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл (OFF)" },
-        { labelEn: "Vehicle Speed", labelRu: "По скорости" },
-        { labelEn: "Shift Position", labelRu: "По селектору P/D" },
-      ],
-    },
-    {
-      id: "biu-cust-autounlock",
-      nameEn: "Vehicle Automatic Door Unlock",
-      nameRu: "Автоматическое отпирание дверей",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "107A",
-      categoryRu: "Замки и безопасность (BIU)",
-      defaultText: "Shift Position / IG OFF",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл (OFF)" },
-        { labelEn: "Driver Door", labelRu: "При открытии двери водителя" },
-        { labelEn: "Shift Position", labelRu: "При переводе в P" },
-        { labelEn: "IG OFF", labelRu: "При выключении зажигания" },
-      ],
-    },
-    {
-      id: "biu-cust-drl",
-      nameEn: "Daytime Running Light (DRL) Setting",
-      nameRu: "Дневные ходовые огни (DRL)",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "2028",
-      categoryRu: "Освещение (BIU)",
-      defaultText: "ON / Dedicated DRL",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "High Beam Dim", labelRu: "Дальний вполнакала" },
-        { labelEn: "Dedicated DRL", labelRu: "Светодиодная полоса DRL" },
-      ],
-    },
-    {
-      id: "biu-cust-one-touch",
-      nameEn: "Lane Change Signal Setting (One-Touch Turn)",
-      nameRu: "Кратковременный поворотник (3 моргания)",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "1061",
-      categoryRu: "Освещение (BIU)",
-      defaultText: "Support / ON",
-      options: [
-        { labelEn: "No Support / OFF", labelRu: "Выкл" },
-        { labelEn: "Support / ON", labelRu: "Вкл (3 вспышки)" },
-      ],
-    },
-    {
-      id: "biu-cust-defogger",
-      nameEn: "Rr Defogger op. mode",
-      nameRu: "Режим обогрева заднего стекла и зеркал",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "106C",
-      categoryRu: "Обогрев (BIU)",
-      defaultText: "Normal (15 мин)",
-      options: [
-        { labelEn: "Normal", labelRu: "Таймер (15 мин)" },
-        { labelEn: "Continuous", labelRu: "Непрерывный" },
-      ],
-    },
-    {
-      id: "biu-cust-alarm",
-      nameEn: "Security Alarm Setup",
-      nameRu: "Штатная охранная сигнализация",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "101E",
-      categoryRu: "Охрана (BIU)",
-      defaultText: "ON",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "ON", labelRu: "Вкл" },
-      ],
-    },
-    {
-      id: "biu-cust-lockout",
-      nameEn: "Lockout prevention",
-      nameRu: "Защита от запирания ключа в салоне",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "107A",
-      categoryRu: "Охрана (BIU)",
-      defaultText: "ON",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "ON", labelRu: "Вкл" },
-      ],
-    },
-    {
-      id: "biu-cust-wiper-deicer",
-      nameEn: "Wiper Deicer setting",
-      nameRu: "Режим обогрева зоны покоя дворников",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "106B",
-      categoryRu: "Обогрев (BIU)",
-      defaultText: "Normal",
-      options: [
-        { labelEn: "Normal", labelRu: "Таймер (15 мин)" },
-        { labelEn: "Continuous", labelRu: "Непрерывный" },
-      ],
-    },
-    {
-      id: "biu-cust-auto-light",
-      nameEn: "Auto Light Sensitivity Adjustment",
-      nameRu: "Чувствительность датчика автосвета",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "1062",
-      categoryRu: "Освещение (BIU)",
-      defaultText: "Normal",
-      options: [
-        { labelEn: "Low", labelRu: "Низкая (позже)" },
-        { labelEn: "Normal", labelRu: "Стандарт" },
-        { labelEn: "High", labelRu: "Высокая (раньше)" },
-        { labelEn: "Very High", labelRu: "Максимальная" },
-      ],
-    },
-    {
-      id: "biu-cust-wiper-auto-light",
-      nameEn: "Wiper link Auto Light Setup",
-      nameRu: "Автовключение фар при работе стеклоочистителей",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "1061",
-      categoryRu: "Освещение (BIU)",
-      defaultText: "ON",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "ON", labelRu: "Вкл" },
-      ],
-    },
-    {
-      id: "biu-cust-dome-delay",
-      nameEn: "Illumination Sensor / Dome Light Delay",
-      nameRu: "Задержка выключения салонного освещения",
-      txHex: "752",
-      rxHex: "75A",
-      didHex: "101B",
-      categoryRu: "Комфорт (BIU)",
-      defaultText: "30 sec",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "15 sec", labelRu: "15 сек" },
-        { labelEn: "30 sec", labelRu: "30 сек" },
-      ],
-    },
-  ],
-  "sys-ac": [
-    {
-      id: "ac-cust-temp-offset",
-      nameEn: "Foot/Face Temp Correction & Auto A/C Setting",
-      nameRu: "Коррекция целевой температуры климата (A/C)",
-      txHex: "7C4",
-      rxHex: "7CC",
-      didHex: "10E1",
-      categoryRu: "Климат-контроль (AC)",
-      defaultText: "0 °C (Стандарт)",
-      options: [
-        { labelEn: "-2 °C", labelRu: "Прохладнее (-2 °C)" },
-        { labelEn: "0 °C", labelRu: "Стандарт (0 °C)" },
-        { labelEn: "+2 °C", labelRu: "Теплее (+2 °C)" },
-      ],
-    },
-    {
-      id: "ac-cust-recirc",
-      nameEn: "Auto Recirculation Control",
-      nameRu: "Автоматическое управление рециркуляцией",
-      txHex: "7C4",
-      rxHex: "7CC",
-      didHex: "1230",
-      categoryRu: "Климат-контроль (AC)",
-      defaultText: "ON",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "ON", labelRu: "Вкл" },
-      ],
-    },
-  ],
-  "sys-met": [
-    // Only non-region user meter customize items; NO 12-col / °F->°C here!
-    {
-      id: "met-cust-dimmer",
-      nameEn: "Illumination Dimmer & Needle Brightness",
-      nameRu: "Яркость подсветки приборной панели (Dimmer)",
-      txHex: "783",
-      rxHex: "78B",
-      didHex: "1062",
-      categoryRu: "Индикация (Meter)",
-      defaultText: "По регулятору",
-      options: [
-        { labelEn: "Standard", labelRu: "Стандартная" },
-        { labelEn: "Night Dim", labelRu: "Ночное приглушение" },
-      ],
-      noteRu: "Смена региона °F→°C и 12-колоночный код находятся в отдельном сервисе «Кодирование Subaru».",
-    },
-  ],
-  "sys-es": [
-    // Only driver-assistance preference readouts; NO 35xx / Selection of Parameter!
-    {
-      id: "es-cust-warning-vol",
-      nameEn: "EyeSight Warning Volume & Lead Vehicle Alert",
-      nameRu: "Громкость предупреждений EyeSight и старт впереди идущего авто",
-      txHex: "787",
-      rxHex: "78F",
-      didHex: "F18E",
-      categoryRu: "Ассистенты EyeSight",
-      defaultText: "Medium / ON",
-      options: [
-        { labelEn: "Low", labelRu: "Тихо" },
-        { labelEn: "Medium", labelRu: "Средне" },
-        { labelEn: "High", labelRu: "Громко" },
-      ],
-      noteRu: "Региональные параметры EyeSight вынесены в отдельный сервис «Кодирование Subaru».",
-    },
-  ],
-  "sys-prg": [
-    {
-      id: "prg-cust-beep",
-      nameEn: "Power Rear Gate Buzzer & Memory Height",
-      nameRu: "Зуммер и память высоты подъёма 5-й двери (PRG)",
-      txHex: "757",
-      rxHex: "75F",
-      didHex: "101E",
-      categoryRu: "Багажник (PRG)",
-      defaultText: "ON",
-      options: [
-        { labelEn: "OFF", labelRu: "Без звука" },
-        { labelEn: "ON", labelRu: "Зуммер вкл" },
-      ],
-    },
-  ],
-  "sys-lt": [
-    {
-      id: "lt-cust-srh",
-      nameEn: "SRH / HBA High Beam Assist Setting",
-      nameRu: "Адаптивный дальний свет HBA и поворотные фары SRH",
-      txHex: "747",
-      rxHex: "74F",
-      didHex: "10A1",
-      categoryRu: "Освещение (LT)",
-      defaultText: "ON",
-      options: [
-        { labelEn: "OFF", labelRu: "Выкл" },
-        { labelEn: "ON", labelRu: "Вкл" },
-      ],
-    },
-  ],
-  "sys-rab": [
-    {
-      id: "rab-cust-buzzer",
-      nameEn: "RAB & Sonar Warning Buzzer Volume",
-      nameRu: "Громкость зуммера сонаров и RAB",
-      txHex: "786",
-      rxHex: "78E",
-      didHex: "1033",
-      categoryRu: "Парктроник и RAB",
-      defaultText: "Normal",
-      options: [
-        { labelEn: "Low", labelRu: "Тихо" },
-        { labelEn: "Normal", labelRu: "Стандарт" },
-        { labelEn: "High", labelRu: "Громко" },
-      ],
-    },
-  ],
-};
-
 function sanitizeWorkSupport(items: readonly SubaruWorkSupportItem[]): SubaruWorkSupportItem[] {
   return items.filter((item) => !EXCLUDED_SUBARU_CODING_WORK_IDS.has(item.id));
 }
@@ -2404,8 +985,7 @@ export interface SubaruVehicleRouting {
 }
 
 /**
- * Resolves exact CAN target architecture & DTM variant from VIN, selected model, and model year
- * matching official Subaru `VehicleSystem.xml` (NA / EU / JP).
+ * Heuristics for read-only discovery outside the imported VIN tables.
  */
 export function resolveSubaruVehicleRouting(context?: SubaruVehicleContext): SubaruVehicleRouting {
   const cleanVin = context?.vin ? context.vin.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
@@ -2414,7 +994,7 @@ export function resolveSubaruVehicleRouting(context?: SubaruVehicleContext): Sub
   const modelYear = context?.modelYear ?? decoded?.modelYear ?? null;
   const wmi = cleanVin.slice(0, 3);
   const chassisSeries =
-    cleanVin.length >= 5 && (wmi === "JF1" || wmi === "JF2" || wmi === "4S3" || wmi === "4S4")
+    decoded?.vehicle && (wmi === "JF1" || wmi === "JF2" || wmi === "4S3" || wmi === "4S4")
       ? cleanVin.slice(3, 5)
       : null;
 
@@ -2510,21 +1090,56 @@ export function resolveSubaruVehicleRouting(context?: SubaruVehicleContext): Sub
   };
 }
 
-/**
- * Returns the complete drill-down profile (Select Function tabs, Active Tests,
- * Work Support, Cancel Codes, Customize, and Signals) for any system in `SSM4_FULL_SYSTEMS`.
- */
+// Keep the independent legacy scan endpoints even when no model-specific
+// table is installed. ODS, LRS and ISS must not borrow their parent ECU's menu.
+const legacyDtcSystems: Ssm4SystemEntry[] = SUBARU_ALL_DTC_TARGETS
+  .filter((t) => ["DCCD", "DAM", "HPM", "ODS", "LRS", "ISS"].includes(t.abbr))
+  .map((t) => ({
+    id: `sys-${t.abbr.toLowerCase()}`, abbr: t.abbr, nameEn: t.nameEn, nameRu: t.title,
+    txHex: t.tx.toString(16).toUpperCase(), rxHex: t.rx.toString(16).toUpperCase(),
+    ecuId: -1, ssmDtmId: 0, functions: [1], supportsCustomize: false,
+    group: t.group, safetyCritical: t.safetyCritical, canSafeClear: t.canSafeClear,
+  }));
+
+export function getSubaruSystems(context?: SubaruVehicleContext): readonly Ssm4SystemEntry[] {
+  const blocks = subaruDbBlocks(context?.vin);
+  if (!blocks) return context ? [...SSM4_FULL_SYSTEMS, ...legacyDtcSystems] : SSM4_FULL_SYSTEMS;
+  return blocks.flatMap((block): Ssm4SystemEntry[] => {
+    const target = block.targets[0];
+    if (!target) return [];
+    const base = SSM4_FULL_SYSTEMS.find((s) => s.abbr === block.abbr);
+    const meta = SUBARU_ALL_DTC_TARGETS.find((t) => t.abbr === block.abbr);
+    return [{
+      id: base?.id ?? `sys-${block.abbr.toLowerCase()}`,
+      abbr: block.abbr,
+      nameEn: block.nameEn ?? base?.nameEn ?? meta?.nameEn ?? block.abbr,
+      nameRu: block.nameRu ?? base?.nameRu ?? meta?.title ?? block.abbr,
+      group: base?.group ?? meta?.group ?? "Body",
+      ecuId: base?.ecuId ?? -1,
+      functions: base?.functions ?? [],
+      ssmDtmId: block.dtm[0] ?? 0,
+      safetyCritical: base?.safetyCritical ?? meta?.safetyCritical ?? true,
+      canSafeClear: base?.canSafeClear ?? meta?.canSafeClear ?? false,
+      supportsCustomize: block.ctm.length > 0,
+      ...target,
+    }];
+  });
+}
+
 export function getSubaruBlockProfile(
   system: Ssm4SystemEntry,
   context?: SubaruVehicleContext,
 ): SubaruBlockProfile {
-  const tx = system.txHex.toUpperCase();
-  const activeTests = ACTIVE_TESTS_BY_TX[tx] ?? [];
-  const rawWork = WORK_SUPPORT_BY_SYSTEM_ID[system.id] ?? [];
-  const workSupport = sanitizeWorkSupport(rawWork);
-  const cancelCodes = CANCEL_CODES_BY_TX[tx] ?? [];
-  const customizeItems = CUSTOMIZE_BY_SYSTEM_ID[system.id] ?? [];
-  let signals =
+  const db = subaruDbBlock(context?.vin, system.abbr);
+  const absent = !db && !!subaruDbBlocks(context?.vin);
+  const tx = SSM4_FULL_SYSTEMS.find((s) => s.id === system.id)?.txHex;
+  if (db && !db.targets.some((t) => t.txHex === system.txHex && t.rxHex === system.rxHex && t.nTaHex === system.nTaHex)) {
+    system = { ...system, nTaHex: undefined, ...db.targets[0], ssmDtmId: db.dtm[0] ?? 0 };
+  }
+  const cancelCodes = !db || !tx ? [] : (CANCEL_CODES_BY_TX[tx] ?? [])
+    .map((code) => ({ ...code, txHex: system.txHex, rxHex: system.rxHex }));
+  const customizeItems = db ? subaruCustomizeItems(system, db.ctm) : [];
+  let signals: readonly Ssm4SignalDef[] =
     system.ssmDtmId === 0
       ? []
       : system.id === "sys-egi"
@@ -2533,7 +1148,17 @@ export function getSubaruBlockProfile(
             s.systemIds ? s.systemIds.includes(system.id) : s.ecuId === system.ecuId,
           );
 
-  if (context && signals.length > 0) {
+  if (db) {
+    // The UI aliases a standalone MFD and unified keyless as CCU/SMTC.
+    // Use the original XML name to validate their monitor tables.
+    const dtmSystem = system.abbr === "CCU" && db.dtm.includes(12450)
+      ? { ...system, abbr: "MFD" }
+      : system.abbr === "SMTC" && system.txHex === "751"
+        ? { ...system, abbr: "SMT" } : system;
+    signals = db.dtm.length ? subaruDtmSignals(dtmSystem, db.dtm, signals) : [];
+  } else if (absent) {
+    signals = [];
+  } else if (context && signals.length > 0) {
     const routing = resolveSubaruVehicleRouting(context);
     if (system.id === "sys-ac") {
       if (routing.acDtmVariant === "12401") {
@@ -2549,18 +1174,21 @@ export function getSubaruBlockProfile(
     }
   }
 
+  const inventory = absent ? null : subaruProcedureCatalog(system, db, signals);
+  const activeTests = inventory?.activeTests ?? [];
+  const workSupport = sanitizeWorkSupport(inventory?.workSupport ?? []);
   const tabs: SubaruFunctionTabId[] = ["dtc"];
-  if (cancelCodes.length > 0 || system.functions.includes(907)) {
+  if (cancelCodes.length > 0) {
     tabs.push("cancel-code");
   }
-  if (signals.length > 0 || system.functions.includes(2)) {
+  if (signals.length > 0) {
     tabs.push("data-monitor");
   }
-  if (activeTests.length > 0 || system.functions.includes(3)) {
+  if (activeTests.length > 0) {
     tabs.push("active-test");
   }
   tabs.push("work-support");
-  if (customizeItems.length > 0 || system.supportsCustomize) {
+  if (customizeItems.length > 0) {
     tabs.push("customize");
   }
   tabs.push("ecu-info");
@@ -2577,7 +1205,7 @@ export function getSubaruBlockProfile(
 }
 
 export function getAllSubaruBlockProfiles(context?: SubaruVehicleContext): SubaruBlockProfile[] {
-  return SSM4_FULL_SYSTEMS.map((sys) => getSubaruBlockProfile(sys, context));
+  return getSubaruSystems(context).map((sys) => getSubaruBlockProfile(sys, context));
 }
 
 export interface SubaruCanTargetPair {
@@ -2619,6 +1247,7 @@ export function getSubaruCandidateCanTargets(
   rxHex: string,
   nTaHex?: string | null,
   context?: SubaruVehicleContext,
+  systemAbbr?: string,
 ): SubaruCanTargetPair[] {
   const cleanTx = txHex.trim().toUpperCase();
   const cleanRx = rxHex.trim().toUpperCase();
@@ -2627,6 +1256,18 @@ export function getSubaruCandidateCanTargets(
     ? { txHex: cleanTx, rxHex: cleanRx, nTaHex: cleanNta }
     : { txHex: cleanTx, rxHex: cleanRx };
 
+  const blocks = subaruDbBlocks(context?.vin);
+  if (blocks) {
+    const matches = (t: SubaruCanTargetPair) =>
+      t.txHex === cleanTx && t.rxHex === cleanRx && t.nTaHex === cleanNta;
+    const original = SSM4_FULL_SYSTEMS.find(matches);
+    const block = systemAbbr
+      ? blocks.find((b) => b.abbr === systemAbbr && b.targets.some(matches))
+      : blocks.find((b) => b.targets.some(matches)) ?? blocks.find((b) => b.abbr === original?.abbr);
+    if (!block) return [];
+    return prioritizeRespondingTargets([...block.targets], context?.reportsByTx);
+  }
+  if (cleanTx === "750" && !cleanNta) return [];
   if (cleanNta) {
     return [primary];
   }
@@ -2678,9 +1319,6 @@ export function getSubaruCandidateCanTargets(
     if (cleanTx === "754") {
       return [primary, { txHex: "750", rxHex: "758", nTaHex: "AB" }];
     }
-    if (cleanTx === "750") {
-      return [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
-    }
     return [primary];
   }
 
@@ -2730,8 +1368,6 @@ export function getSubaruCandidateCanTargets(
   } else if (cleanTx === "754") {
     const subBusSeat: SubaruCanTargetPair = { txHex: "750", rxHex: "758", nTaHex: "AB" };
     targets = routing.usesSubBusSeatAB ? [subBusSeat, primary] : [primary, subBusSeat];
-  } else if (cleanTx === "750") {
-    targets = [primary, { txHex: "7B4", rxHex: "7BC" }, { txHex: "751", rxHex: "759" }];
   } else {
     targets = [primary];
   }
@@ -2744,23 +1380,18 @@ export function getSubaruCandidateCanTargets(
  * primary and alternate physical CAN IDs (respecting ISO-TP Extended `nTaHex` isolation).
  */
 export function pickSubaruSystemReport(
-  system: { txHex: string; rxHex?: string; nTaHex?: string },
+  system: { txHex: string; rxHex?: string; nTaHex?: string; abbr?: string },
   reportsByTx: Record<string, ModuleDtcReport>,
   context?: SubaruVehicleContext,
 ): ModuleDtcReport | undefined {
   const tx = system.txHex.trim().toUpperCase();
   const rx = (system.rxHex ?? "7FF").trim().toUpperCase();
-  if (system.nTaHex) {
-    return reportsByTx[subaruTargetReportKey(tx, system.nTaHex)];
-  }
-  const candidatesFromTargets = getSubaruCandidateCanTargets(tx, rx, undefined, context).map((t) =>
-    subaruTargetReportKey(t.txHex, t.nTaHex),
-  );
-  const keys = Array.from(new Set(candidatesFromTargets));
-
-  const candidates = keys
-    .map((k) => reportsByTx[k])
-    .filter((r): r is ModuleDtcReport => Boolean(r));
+  const candidates = getSubaruCandidateCanTargets(tx, rx, system.nTaHex, context, system.abbr).flatMap((t) => {
+    const key = subaruTargetReportKey(t.txHex, t.nTaHex);
+    const r = reportsByTx[key];
+    return r && key === subaruTargetReportKey(r.txHex, r.nTaHex) &&
+      (!system.rxHex || r.rxHex === t.rxHex) ? [r] : [];
+  });
   if (candidates.length === 0) return undefined;
 
   return candidates.sort((a, b) => {
@@ -2772,10 +1403,74 @@ export function pickSubaruSystemReport(
   })[0];
 }
 
-/**
- * Subaru DTC clearability. All SSM4 physical targets may clear faults via UDS `14 FF FF FF`
- * (including EyeSight / EPS / SAS); calibrations are not wiped by a standard DTC clear.
- */
-export function isSubaruTxSafeToClear(_txHex: string): boolean {
-  return true;
+export function isSubaruTxSafeToClear(txHex: string, nTaHex?: string): boolean {
+  const key = subaruTargetReportKey(txHex, nTaHex);
+  if (key.startsWith("750:")) {
+    return SSM4_FULL_SYSTEMS.some((s) =>
+      s.canSafeClear && subaruTargetReportKey(s.txHex, s.nTaHex) === key)
+      || key === "750:7D" || key === "750:AB";
+  }
+  return key !== "750" && SUBARU_ALL_DTC_TARGETS.some((t) =>
+    t.canSafeClear && t.tx.toString(16).toUpperCase() === key);
+}
+
+export type SubaruScanTarget = (typeof SUBARU_ALL_DTC_TARGETS)[number] & {
+  key: string;
+  systemIds: string[];
+};
+
+export function getSubaruScanTargets(context: SubaruVehicleContext): SubaruScanTarget[] {
+  const targets = new Map<string, SubaruScanTarget>();
+  // A model-year database selects menus, not the standard DTC service.
+  // Require a recognized Subaru or an explicit model selection without VIN.
+  const identified = context.vin
+    ? validSubaruVinChecksum(context.vin) && !!matchSsm4VehicleByVin(context.vin)
+    : SSM4_VEHICLES.some((v) => v.id === context.vehicleId);
+  for (const system of getSubaruSystems(context)) {
+    const db = subaruDbBlock(context.vin, system.abbr);
+    if (db && !db.dtc.length) continue;
+    const pairs = db?.targets ?? getSubaruCandidateCanTargets(
+      system.txHex, system.rxHex, system.nTaHex, context,
+    );
+    for (const [index, { txHex, rxHex, nTaHex }] of pairs.entries()) {
+      const key = subaruTargetReportKey(txHex, nTaHex);
+      if (key === "750") continue;
+      const existing = targets.get(key);
+      if (existing) {
+        existing.systemIds.push(system.id);
+        // 21MY WRX: engine and brake vacuum pump can share a physical endpoint.
+        // Do not infer which ECU will handle a write from the address alone.
+        if (existing.primarySystemId !== system.id) {
+          existing.canSafeClear = false;
+          if (db) existing.dtcDbIds = [...new Set([...(existing.dtcDbIds ?? []), ...db.dtc])];
+          existing.abbr += ` / ${system.abbr}`;
+          existing.nameEn += ` / ${system.nameEn}`;
+          existing.title += ` / ${system.nameRu}`;
+        }
+        continue;
+      }
+      const variant = pairs.length > 1 ? ` · вариант ${index + 1}` : "";
+      targets.set(key, {
+        key, tx: parseInt(txHex, 16), rx: parseInt(rxHex, 16), nTaHex,
+        title: system.nameRu + variant, abbr: system.abbr, nameEn: system.nameEn + variant,
+        group: system.group, primarySystemId: system.id, systemIds: [system.id],
+        safetyCritical: system.safetyCritical,
+        canSafeClear: identified && system.canSafeClear && isSubaruTxSafeToClear(txHex, nTaHex),
+        dtcDbIds: db?.dtc, mitsubishiKwp: false,
+        mode03Fallback: !nTaHex && (txHex === "7E0" || txHex === "7E1"),
+      });
+    }
+  }
+  return [...targets.values()];
+}
+
+export function canClearSubaruReport(
+  report: ModuleDtcReport | undefined,
+  target: SubaruScanTarget | undefined,
+): report is ModuleDtcReport {
+  return !!report && !!target?.canSafeClear && report.canSafeClear && report.responded &&
+    report.dtcReadStatus === "ok" && report.dtcs.length > 0 &&
+    (report.dtcReadService !== 0x03 || !!target.mode03Fallback) &&
+    target.key === subaruTargetReportKey(report.txHex, report.nTaHex) &&
+    target.rx.toString(16).toUpperCase() === report.rxHex;
 }

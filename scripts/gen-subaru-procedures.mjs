@@ -1,0 +1,67 @@
+// Only labels are imported. An ACT/UTL menu entry is not an executable recipe.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { XMLParser } from "fast-xml-parser";
+
+const dir = process.argv[2];
+if (!dir) throw new Error("Usage: node scripts/gen-subaru-procedures.mjs <XML-Databases/NA/DB>");
+const parser = new XMLParser({
+  ignoreAttributes: false, attributeNamePrefix: "@", parseTagValue: false,
+  isArray: (name) => ["Vehicle", "System", "Ecu", "Did", "Utility", "CData"].includes(name),
+});
+const xml = (file) => parser.parse(readFileSync(join(dir, file), "utf8"));
+function dictionary(language) {
+  const data = xml(`M_${language}.xml`);
+  const root = Object.values(data).find((o) => o.CData);
+  return new Map(root.CData.map((r) => [r["@DicId"], (r["#text"] ?? "").replace(/\s+/g, " ").trim()]));
+}
+const en = dictionary("English");
+const ru = dictionary("Russian");
+const files = new Set();
+for (const vehicle of xml("VehicleSystem.xml").VehicleSystemTable.Vehicle) {
+  if (!/\b(?:21|22)MY\b/.test(vehicle["@Comment"])) continue;
+  for (const system of vehicle.System ?? []) {
+    for (const ecu of system.Ecu ?? []) {
+      for (const key of ["@ActiveTestDb", "@EcuUtilityDb"]) {
+        if (ecu[key]) files.add(ecu[key]);
+      }
+    }
+  }
+}
+const catalog = { act: {}, utl: {} };
+const excluded = new Set([
+  // ECU Info is shown separately.
+  "IDS_MENUITEM_23789", "IDS_MENUITEM_23809", "IDS_MENUITEM_27864",
+  "IDS_MNUDIC_00018", "IDS_MNUDIC_00187",
+]);
+for (const file of [...files].sort()) {
+  const prefix = file.split("_")[0];
+  const isAct = file.endsWith("_ACT.xml");
+  const items = new Map();
+  function add(row, parents = []) {
+    if (/^(?:\$)?0+$/.test(row["@DispFlag"])) return;
+    const id = row[isAct ? "@SignalName" : "@UtilityName"];
+    if (!id || excluded.has(id)) return;
+    if (!isAct && (/^1244[0-9]$/.test(prefix) ||
+        (/^1242[15]$/.test(prefix) && ["IDS_MENUITEM_PARAM_SEL", "IDS_MNUDIC_00094"].includes(id)))) return;
+    const name = en.get(id) || ru.get(id);
+    if (!name) return;
+    if (!isAct && /immobili[sz]er|(?:key|transponder|res cm|telematics cm).*(?:regist|delet|eras)|regist.*(?:key|transponder|res cm|telematics cm)/i.test(name)) return;
+    const path = [...parents, id];
+    if (row.Did?.length) {
+      for (const child of row.Did) add(child, path);
+      return;
+    }
+    const label = (dict) => path.map((key) => dict.get(key) || en.get(key) || ru.get(key)).join(" · ");
+    items.set(label(en), label(ru));
+  }
+  const doc = xml(file);
+  const rows = isAct ? doc.ActiveTestTable.Did : doc.UtilityTable.Utility;
+  for (const row of rows ?? []) add(row);
+  if (items.size) catalog[isAct ? "act" : "utl"][prefix] = [...items];
+}
+if (!catalog.act[12471] || !catalog.utl[12405]) throw new Error("Missing expected SSM4 procedures");
+writeFileSync(new URL("../src/lib/obd/subaru-procedures.generated.json", import.meta.url), JSON.stringify(catalog) + "\n");
+for (const [kind, db] of Object.entries(catalog)) {
+  console.log(kind, Object.keys(db).length, "tables,", Object.values(db).flat().length, "entries");
+}

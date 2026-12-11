@@ -5,17 +5,19 @@ import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import type { ModuleDtcReport } from "@/lib/obd/obd-session";
 import {
-  SUBARU_ALL_DTC_TARGETS,
+  canClearSubaruReport,
   classifySubaruDtcStatus,
   getSubaruBlockScanStatus,
-  isSubaruTxSafeToClear,
+  subaruReadError,
+  type SubaruScanTarget,
   sortSubaruScanReports,
   type SubaruBlockScanStatus,
 } from "@/lib/obd/subaru-ssm4-modules";
 
-export type SubaruFaultFilter = "all" | "faulted" | "clean" | "undetected";
+export type SubaruFaultFilter = "all" | "faulted" | "clean" | "undetected" | "failed";
 
 interface Props {
+  targets: SubaruScanTarget[];
   ready: boolean;
   busy: boolean;
   scanning: boolean;
@@ -24,8 +26,8 @@ interface Props {
   reportsByTx: Record<string, ModuleDtcReport>;
   onScanAll: () => void;
   onStopScan: () => void;
-  onScanSingle: (txHex: string, rxHex: string, title: string) => void;
-  onClearSingle: (txHex: string, rxHex: string, title: string) => void;
+  onScanSingle: (target: SubaruScanTarget) => void;
+  onClearSingle: (target: SubaruScanTarget) => void;
   onClearAllSafe: () => void;
   onOpenBlock: (systemId: string) => void;
   onExportCsv: () => void;
@@ -36,6 +38,10 @@ const STATUS_BADGE: Record<
   SubaruBlockScanStatus,
   { label: string; cls: string }
 > = {
+  no_stored: { label: "OBD · нет сохранённых кодов", cls: "border-blue-300 bg-blue-50 text-blue-900" },
+  refused: { label: "Отказ", cls: "border-orange-300 bg-orange-100 text-orange-900" },
+  incomplete: { label: "Неполные данные", cls: "border-orange-300 bg-orange-100 text-orange-900" },
+  unsupported: { label: "Не поддерживается", cls: "border-gray-300 bg-gray-100 text-gray-700" },
   current: {
     label: "Current",
     cls: "border-red-300 bg-red-600 text-white",
@@ -53,12 +59,13 @@ const STATUS_BADGE: Record<
     cls: "border-gray-300 bg-gray-100 text-gray-600",
   },
   not_detected: {
-    label: "Не определён",
+    label: "Нет ответа",
     cls: "border-gray-200 bg-gray-100 text-gray-500",
   },
 };
 
 export function SubaruAllFaultsView({
+  targets,
   ready,
   busy,
   scanning,
@@ -75,34 +82,31 @@ export function SubaruAllFaultsView({
   vin,
 }: Props) {
   const [filter, setFilter] = useState<SubaruFaultFilter>("all");
-  const [confirmClearTx, setConfirmClearTx] = useState<{
-    txHex: string;
-    rxHex: string;
-    title: string;
-  } | null>(null);
+  const [confirmClearTx, setConfirmClearTx] = useState<SubaruScanTarget | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const dismissConfirm = () => {
+    setConfirmClearTx(null);
+    setConfirmClearAll(false);
+  };
 
   const entries = useMemo(() => {
-    const raw = SUBARU_ALL_DTC_TARGETS.map((target) => {
-      const txHex = target.tx.toString(16).toUpperCase();
-      const rxHex = target.rx.toString(16).toUpperCase();
-      const report = reportsByTx[txHex];
+    const raw = targets.map((target) => {
+      const report = reportsByTx[target.key];
       return {
         target,
-        txHex,
-        rxHex,
         report,
         status: getSubaruBlockScanStatus(report),
       };
     });
     return sortSubaruScanReports(raw);
-  }, [reportsByTx]);
+  }, [reportsByTx, targets]);
 
   const counts = useMemo(() => {
     let current = 0;
     let history = 0;
     let clean = 0;
     let undetected = 0;
+    let failed = 0;
     let totalDtcs = 0;
     let safeClearableFaulted = 0;
 
@@ -115,10 +119,12 @@ export function SubaruAllFaultsView({
         clean++;
       } else if (item.status === "not_detected") {
         undetected++;
+      } else if (subaruReadError(item.status)) {
+        failed++;
       }
       if (item.report && item.report.dtcs.length > 0) {
         totalDtcs += item.report.dtcs.length;
-        if (isSubaruTxSafeToClear(item.txHex)) {
+        if (canClearSubaruReport(item.report, item.target)) {
           safeClearableFaulted++;
         }
       }
@@ -129,13 +135,15 @@ export function SubaruAllFaultsView({
       faulted: current + history,
       clean,
       undetected,
-      scanned: current + history + clean + undetected,
+      failed,
+      scanned: entries.filter((e) => e.report).length,
       totalDtcs,
       safeClearableFaulted,
     };
   }, [entries]);
 
   const visibleEntries = useMemo(() => {
+    if (filter === "failed") return entries.filter((e) => subaruReadError(e.status));
     if (filter === "faulted") {
       return entries.filter((e) => e.status === "current" || e.status === "history");
     }
@@ -148,7 +156,7 @@ export function SubaruAllFaultsView({
     return entries;
   }, [entries, filter]);
 
-  const totalTargets = SUBARU_ALL_DTC_TARGETS.length;
+  const totalTargets = targets.length;
   const progressPct = totalTargets > 0 ? Math.round((scanDoneCount / totalTargets) * 100) : 0;
 
   return (
@@ -158,10 +166,10 @@ export function SubaruAllFaultsView({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-gray-900">
-              All Systems Diagnosis · Сканирование всех блоков Subaru ({totalTargets})
+              Все ошибки Subaru · адресов для опроса: {totalTargets}
             </h3>
             <p className="mt-0.5 text-[11px] leading-snug text-gray-500">
-              Сначала показываются блоки с ошибками (Current → History), затем без ошибок (No DTC), внизу — не ответившие блоки.
+              У блока может быть несколько вариантов адреса. Отсутствие ответа не означает, что блок не установлен.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -177,7 +185,7 @@ export function SubaruAllFaultsView({
               <button
                 type="button"
                 disabled={!ready || busy}
-                onClick={onScanAll}
+                onClick={() => { dismissConfirm(); setFilter("all"); onScanAll(); }}
                 className="rounded-lg border border-gray-900 bg-gray-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
               >
                 Сканировать ошибки
@@ -187,7 +195,7 @@ export function SubaruAllFaultsView({
               <button
                 type="button"
                 disabled={!ready || busy}
-                onClick={() => setConfirmClearAll(true)}
+                onClick={() => { dismissConfirm(); setConfirmClearAll(true); }}
                 className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900 hover:bg-red-100 disabled:opacity-40"
               >
                 Очистить DTC ({counts.safeClearableFaulted})
@@ -265,7 +273,11 @@ export function SubaruAllFaultsView({
                 : "border-gray-200 bg-gray-50 text-gray-600 hover:border-gray-400"
             }`}
           >
-            Не определены ({counts.undetected})
+            Нет ответа ({counts.undetected})
+          </button>
+          <button type="button" onClick={() => setFilter("failed")}
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${filter === "failed" ? "bg-orange-700 text-white" : "bg-orange-50 text-orange-900"}`}>
+            Не прочитаны ({counts.failed})
           </button>
         </div>
       </div>
@@ -278,6 +290,8 @@ export function SubaruAllFaultsView({
           </div>
           <p className="text-[11px] text-red-800">
             Будет выполнена очистка памяти неисправностей блока. Убедитесь, что зажигание ON и причина неисправности устранена.
+            {reportsByTx[confirmClearTx.key]?.dtcReadService === 0x03 &&
+              " Очистка OBD также сбросит готовность экологических мониторов."}
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -286,7 +300,7 @@ export function SubaruAllFaultsView({
               onClick={() => {
                 const target = confirmClearTx;
                 setConfirmClearTx(null);
-                onClearSingle(target.txHex, target.rxHex, target.title);
+                onClearSingle(target);
               }}
               className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
             >
@@ -309,7 +323,9 @@ export function SubaruAllFaultsView({
             Очистить ошибки во всех блоках с DTC ({counts.safeClearableFaulted})?
           </div>
           <p className="text-[11px] text-red-800">
-            Будут очищены DTC во всех ответивших блоках, включая EyeSight / EPS / SAS. После очистки будет выполнено повторное чтение.
+            Только блоки с подтверждёнными DTC и разрешённой очисткой. Затем сервис повторно прочитает каждый блок.
+            {entries.some((e) => e.report?.dtcReadService === 0x03 && canClearSubaruReport(e.report, e.target)) &&
+              " Очистка OBD также сбросит готовность экологических мониторов."}
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -336,15 +352,15 @@ export function SubaruAllFaultsView({
 
       {/* Sorted Module List */}
       <div className="space-y-2">
-        {visibleEntries.map(({ target, txHex, rxHex, report, status }) => {
+        {visibleEntries.map(({ target, report, status }) => {
           const badge = STATUS_BADGE[status];
-          const safeToClear = isSubaruTxSafeToClear(txHex);
+          const safeToClear = canClearSubaruReport(report, target);
           const isNotDetected = status === "not_detected";
           const hasDtcs = (report?.dtcs.length ?? 0) > 0;
 
           return (
             <article
-              key={txHex}
+              key={target.key}
               className={`rounded-xl border p-3 transition ${
                 status === "current"
                   ? "border-red-300 bg-red-50/40"
@@ -374,13 +390,14 @@ export function SubaruAllFaultsView({
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-gray-600">
-                    {report
+                    {status === "no_stored" ? "Проверены только сохранённые коды OBD, не все ошибки блока." :
+                      subaruReadError(status) ?? (report
                       ? report.responded
                         ? report.dtcs.length === 0
                           ? "Ошибок не обнаружено (0 DTC)"
                           : `Обнаружено кодов неисправностей: ${report.dtcs.length}`
-                        : "Блок не ответил / не установлен в данной комплектации"
-                      : "Нажмите «Сканировать ошибки» для проверки блока"}
+                        : "Нет ответа по этому адресу"
+                      : "Нажмите «Сканировать ошибки» для проверки блока")}
                     {report?.partNumber ? ` · Part: ${report.partNumber}` : ""}
                     {report?.systemName ? ` · ${report.systemName}` : ""}
                   </p>
@@ -391,36 +408,28 @@ export function SubaruAllFaultsView({
                   <button
                     type="button"
                     disabled={!ready || busy || scanning}
-                    onClick={() => onScanSingle(txHex, rxHex, target.title)}
+                    onClick={() => { dismissConfirm(); onScanSingle(target); }}
                     className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-50 disabled:opacity-40"
                   >
                     Считать
                   </button>
                   {safeToClear ? (
-                    report?.responded || hasDtcs ? (
                       <button
                         type="button"
                         disabled={!ready || busy || scanning}
-                        onClick={() =>
-                          setConfirmClearTx({ txHex, rxHex, title: target.title })
-                        }
-                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold disabled:opacity-40 ${
-                          hasDtcs
-                            ? "border-red-300 bg-red-50 text-red-900 hover:bg-red-100"
-                            : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
-                        }`}
+                        onClick={() => { dismissConfirm(); setConfirmClearTx(target); }}
+                        className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100 disabled:opacity-40"
                       >
                         Очистить DTC
                       </button>
-                    ) : null
-                  ) : (
+                  ) : hasDtcs || !target.canSafeClear ? (
                     <span
-                      title="Сброс заблокирован для защиты калибровок SAS/EPS/EyeSight"
+                      title="Для очистки нужны выбранная модель и подтверждённые коды с однозначного адреса блока"
                       className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800"
                     >
                       Только чтение
                     </span>
-                  )}
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => onOpenBlock(target.primarySystemId)}
@@ -438,7 +447,7 @@ export function SubaruAllFaultsView({
                     const sev = classifySubaruDtcStatus(dtc);
                     return (
                       <li
-                        key={dtc.code}
+                        key={`${dtc.code}-${dtc.statusByte}`}
                         className="rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-2">

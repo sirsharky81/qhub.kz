@@ -22,9 +22,13 @@ const STATUS_DOT: Record<
   SubaruBlockScanStatus,
   { label: string; cls: string }
 > = {
+  refused: { label: "Отказ в чтении", cls: "bg-orange-100 text-orange-800 border-orange-200" },
+  incomplete: { label: "Неполные данные", cls: "bg-orange-100 text-orange-800 border-orange-200" },
+  unsupported: { label: "Не поддерживается", cls: "bg-gray-100 text-gray-700 border-gray-200" },
   current: { label: "Current DTC", cls: "bg-red-100 text-red-800 border-red-200" },
   history: { label: "History DTC", cls: "bg-amber-100 text-amber-800 border-amber-200" },
   no_dtc: { label: "No DTC", cls: "bg-emerald-100 text-emerald-800 border-emerald-200" },
+  no_stored: { label: "OBD · нет сохранённых кодов", cls: "bg-blue-50 text-blue-900 border-blue-200" },
   unscanned: { label: "Не опрошен", cls: "bg-gray-100 text-gray-500 border-gray-200" },
   not_detected: { label: "Нет ответа", cls: "bg-gray-100 text-gray-400 border-gray-200" },
 };
@@ -157,17 +161,17 @@ export function SubaruBlockListView({ reportsByTx, vehicleContext, onSelectBlock
                   )}
                   {activeTests.length > 0 && (
                     <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-800">
-                      Active {activeTests.length}
+                      Active · каталог {activeTests.length}
                     </span>
                   )}
                   {workSupport.length > 0 && (
                     <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
-                      Work {workSupport.length}
+                      Work · каталог {workSupport.length}
                     </span>
                   )}
                   {customizeItems.length > 0 && (
                     <span className="rounded bg-purple-50 px-1.5 py-0.5 text-purple-800">
-                      Cust {customizeItems.length}
+                      Customize · чтение {customizeItems.length}
                     </span>
                   )}
                 </div>

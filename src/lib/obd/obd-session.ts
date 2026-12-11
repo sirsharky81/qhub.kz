@@ -100,7 +100,6 @@ import {
   parseUdsDtcs1902,
   parseUdsResponse,
   resolveDidLabel,
-  type ParsedUdsDtc,
   type UdsParsed,
 } from "./uds";
 import {
@@ -216,6 +215,7 @@ export interface SubaruMeter12ColumnWriteSessionResult extends SubaruMeter12Colu
 
 export interface ModuleDtcItem {
   code: string;
+  failureType?: number;
   active: boolean;
   description: string;
   /** Что проверить / типовые шаги устранения */
@@ -235,6 +235,9 @@ export interface ModuleDtcReport {
   partNumber: string | null;
   diagVersion?: string | null;
   dtcs: ModuleDtcItem[];
+  dtcReadStatus?: "ok" | "refused" | "unsupported" | "incomplete" | "no_response";
+  /** Stored emissions codes are a different scope from a whole ECU UDS report. */
+  dtcReadService?: 0x19 | 0x03;
   rawStatus: string;
   /** MUT DiagSystem `sysKey` when the scan target came from the vehicle catalog. */
   catalogSysKey?: number;
@@ -248,8 +251,11 @@ export interface ModuleDtcTarget {
   safetyCritical: boolean;
   canSafeClear: boolean;
   mode03Fallback?: boolean;
+  /** Verify only stored OBD codes following an explicitly confirmed Mode 04. */
+  verifyMode03?: boolean;
   mitsubishiKwp?: boolean;
   catalogSysKey?: number;
+  dtcDbIds?: readonly number[];
 }
 
 const FREEZE_PIDS = ["010C", "010D", "0104", "0105", "0111", "0106"];
@@ -1598,6 +1604,7 @@ export class ObdBleSession {
     this.requireAdapter();
     await this.waitLeave();
     if (this.elm!.isMonitoring) throw new Error("Остановите CAN-монитор перед чтением ошибок");
+    const subaru = onlyBrand === "subaru" ? await import("./subaru-dtc") : null;
     await this.ensureUdsProfile(protocol);
 
     const targets: ModuleDtcTarget[] = catalogTargets?.length
@@ -1797,7 +1804,8 @@ export class ObdBleSession {
     try {
       for (const target of targets) {
         if (shouldStop?.()) break;
-        const allowMitsubishiKwp = target.mitsubishiKwp ?? !catalogTargets?.length;
+        const allowMitsubishiKwp = !subaru && (target.mitsubishiKwp ?? !catalogTargets?.length);
+        const isObdPowertrain = Boolean(target.mode03Fallback) || target.tx === 0x7e0 || target.tx === 0x7e1;
         const txHex = target.tx.toString(16).toUpperCase();
         const rxHex = target.rx.toString(16).toUpperCase();
         const visibleTitle = onlyBrand
@@ -1812,6 +1820,8 @@ export class ObdBleSession {
         let partNumber: string | null = null;
         let diagVersion: string | null = null;
         const dtcs: ModuleDtcItem[] = [];
+        let dtcReadStatus: ModuleDtcReport["dtcReadStatus"];
+        let dtcReadService: ModuleDtcReport["dtcReadService"];
         let rawStatus = "Нет ответа";
 
         if (allowMitsubishiKwp) {
@@ -1879,37 +1889,51 @@ export class ObdBleSession {
           }
         }
 
-        // Try reading UDS 19 02 FF directly (on Subaru SGP ECUs 19 02 works in DefaultSession without
-        // churning 10 03 / 10 01 on TCM 7A3 or Central Gateway 763; only escalate to 10 03 on NRC).
-        let uds19ReadPositive = false;
-        if (!kwpReadPositive && (responded || target.mode03Fallback || !allowMitsubishiKwp)) {
-          try {
-            let raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
-            let p19 = parseUdsResponse(raw19, 0x19);
-            if (p19.kind === "negative" && onlyBrand === "subaru" && !sessionOpened) {
-              try {
-                const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex);
-                const p10 = parseUdsResponse(raw10, 0x10);
-                if (p10.kind === "positive") {
-                  sessionOpened = true;
-                  raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
-                  p19 = parseUdsResponse(raw19, 0x19);
-                }
-              } catch {
-                /* ignore */
-              }
+        if (subaru) {
+          const read = async (sid: 0x19 | 0x03) => {
+            const command = sid === 0x19 ? "1902FF" : "03";
+            const raw = await this.udsExchange(target.tx, target.rx, command, 1_400, target.nTaHex).catch(() => "");
+            return subaru.parseSubaruDtcRead(raw, target, sid);
+          };
+          // Default session first. Preserve an actual NRC if the retry is silent.
+          const verifyStored = target.verifyMode03 && target.mode03Fallback && !target.nTaHex &&
+            (target.tx === 0x7e0 || target.tx === 0x7e1);
+          dtcReadService = verifyStored ? 0x03 : 0x19;
+          let result = await read(dtcReadService);
+          if (!verifyStored && result.nrc != null && result.nrc !== 0x78) {
+            const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex).catch(() => "");
+            const p10 = parseUdsResponse(raw10, 0x10);
+            if (p10.kind === "positive" && p10.payload[0] === 0x03) {
+              sessionOpened = true;
+              const retry = await read(0x19);
+              if (retry.responded) result = retry;
             }
+          }
+          const allowMode03 = target.mode03Fallback ?? isObdPowertrain;
+          if (!verifyStored && allowMode03 && result.dtcReadStatus !== "ok" && result.dtcReadStatus !== "incomplete") {
+            const stored = await read(0x03);
+            // An empty emissions list cannot disprove a failed module-level read.
+            if (stored.dtcs.length) {
+              result = stored;
+              dtcReadService = 0x03;
+            }
+            else if (!result.responded && stored.responded) {
+              result = stored.dtcReadStatus === "ok"
+                ? { ...stored, dtcReadStatus: "incomplete", rawStatus: "Mode 03: нет кодов выбросов; DTC блока не прочитаны" }
+                : stored;
+            }
+          }
+          responded = result.responded;
+          rawStatus = result.rawStatus;
+          dtcReadStatus = result.dtcReadStatus;
+          dtcs.push(...result.dtcs);
+        } else if (!kwpReadPositive && (responded || target.mode03Fallback || !allowMitsubishiKwp)) {
+          try {
+            const raw19 = await this.udsExchange(target.tx, target.rx, "1902FF", 1_400, target.nTaHex);
+            const p19 = parseUdsResponse(raw19, 0x19);
             if (p19.kind === "positive") {
               responded = true;
-              uds19ReadPositive = true;
-              const rawParsedDtcs: ParsedUdsDtc[] = parseUdsDtcs1902(p19.payload);
-              // SSM4 only shows Current (0x01 testFailed) and History (0x08 confirmedDTC);
-              // unconfirmed/incomplete status bits (e.g. 0x02, 0x04, 0x10, 0x20, 0x40, 0x50) are filtered out.
-              const parsedDtcs =
-                onlyBrand === "subaru"
-                  ? rawParsedDtcs.filter((d) => (d.statusByte & 0x09) !== 0)
-                  : rawParsedDtcs;
-              for (const d of parsedDtcs) {
+              for (const d of parseUdsDtcs1902(p19.payload)) {
                 if (!dtcs.some((existing) => existing.code === d.code)) {
                   dtcs.push({
                     code: d.code,
@@ -1968,13 +1992,7 @@ export class ObdBleSession {
         }
 
         // Supplement with OBD Mode 03 (stored) and Mode 07 (pending) on ECM/TCM (7E0/7E1).
-        // For Subaru, skip Mode 03 if UDS 19 02 already succeeded, and skip Mode 07 Pending so unconfirmed codes do not appear as History.
-        const isObdPowertrain = Boolean(target.mode03Fallback) || target.tx === 0x7e0 || target.tx === 0x7e1;
-        const shouldRunObd03 =
-          onlyBrand === "subaru"
-            ? isObdPowertrain && !uds19ReadPositive
-            : isObdPowertrain || (responded && rawStatus.startsWith("UDS 19 02:"));
-        if (shouldRunObd03) {
+        if (!subaru && (isObdPowertrain || (responded && rawStatus.startsWith("UDS 19 02:")))) {
           try {
             const raw03 = await this.udsExchange(target.tx, target.rx, "03", 1_400);
             const p03 = parseUdsResponse(raw03, 0x03);
@@ -2001,7 +2019,7 @@ export class ObdBleSession {
           } catch {
             /* ignore */
           }
-          if (isObdPowertrain && onlyBrand !== "subaru") {
+          if (isObdPowertrain) {
             try {
               const raw07 = await this.udsExchange(target.tx, target.rx, "07", 1_200);
               const p07 = parseUdsResponse(raw07, 0x07);
@@ -2110,6 +2128,8 @@ export class ObdBleSession {
           partNumber,
           diagVersion,
           dtcs,
+          ...(dtcReadStatus ? { dtcReadStatus } : {}),
+          ...(dtcReadService ? { dtcReadService } : {}),
           rawStatus,
           ...(target.catalogSysKey != null ? { catalogSysKey: target.catalogSysKey } : {}),
         });
@@ -2150,6 +2170,8 @@ export class ObdBleSession {
     txHex: string,
     rxHex: string,
     nTaHex?: string | null,
+    brand?: "subaru" | "mitsubishi",
+    readService?: 0x19 | 0x03,
   ): Promise<string> {
     const cleanTx = txHex.trim().toUpperCase();
     const cleanRx = rxHex.trim().toUpperCase();
@@ -2168,7 +2190,24 @@ export class ObdBleSession {
     const rxNum = cleanRx ? Number.parseInt(cleanRx, 16) : undefined;
     let mode04Cleared = false;
 
-    if ((cleanTx === "7E0" || cleanTx === "7E1") && !nTaHex) {
+    // Only clear OBD emissions data if that is how these DTCs were actually
+    // read. Never send Mode 04 and UDS 14 in succession for one Subaru clear.
+    if (brand === "subaru" && readService === 0x03) {
+      if (nTaHex || !((cleanTx === "7E0" && cleanRx === "7E8") || (cleanTx === "7E1" && cleanRx === "7E9"))) {
+        throw new Error("Очистка OBD недоступна для этого адреса.");
+      }
+      try {
+        const raw = await this.udsExchange(txNum, rxNum, "04", 3_000);
+        if (parseUdsResponse(raw, 0x04).kind !== "positive") {
+          throw new Error("Блок не подтвердил очистку сохранённых кодов OBD.");
+        }
+        return "Очистка OBD подтверждена блоком.";
+      } finally {
+        this.udsProfileStale = true;
+      }
+    }
+
+    if (brand !== "subaru" && (cleanTx === "7E0" || cleanTx === "7E1") && !nTaHex) {
       try {
         const raw04 = await this.udsExchange(txNum, rxNum, "04", 3_000);
         const p04 = parseUdsResponse(raw04, 0x04);
@@ -2189,12 +2228,14 @@ export class ObdBleSession {
       if (p14.kind === "positive") {
         return `Коды ошибок блока ${cleanTx} сброшены (UDS 14 FF FF FF OK)`;
       }
-      // Fallback to KWP2000 10 92 + 14 FF 00 for Mitsubishi modules (including SRS 6E0, ABS/ASC 784, ECM 7E0, TCM 7E1, ETACS 620)
-      await this.udsExchange(txNum, rxNum, "1092", 1_000, nTaHex);
-      const rawKwp14 = await this.udsExchange(txNum, rxNum, "14FF00", 3_000, nTaHex);
-      const pKwp14 = parseUdsResponse(rawKwp14, 0x14);
-      if (pKwp14.kind === "positive") {
-        return `Коды ошибок блока ${cleanTx} сброшены (KWP 14 FF 00 OK)`;
+      // Legacy MUT callers omit the brand. Never try KWP on a Subaru.
+      if (brand !== "subaru") {
+        await this.udsExchange(txNum, rxNum, "1092", 1_000, nTaHex);
+        const rawKwp14 = await this.udsExchange(txNum, rxNum, "14FF00", 3_000, nTaHex);
+        const pKwp14 = parseUdsResponse(rawKwp14, 0x14);
+        if (pKwp14.kind === "positive") {
+          return `Коды ошибок блока ${cleanTx} сброшены (KWP 14 FF 00 OK)`;
+        }
       }
       if (mode04Cleared) {
         return `Коды ошибок блока ${cleanTx} сброшены (Mode 04 OK)`;
@@ -2211,10 +2252,12 @@ export class ObdBleSession {
           /* ignore */
         }
       }
-      try {
-        await this.udsExchange(txNum, rxNum, "1081", 800, nTaHex);
-      } catch {
-        /* ignore */
+      if (brand !== "subaru") {
+        try {
+          await this.udsExchange(txNum, rxNum, "1081", 800, nTaHex);
+        } catch {
+          /* ignore */
+        }
       }
       this.udsProfileStale = true;
     }
@@ -2235,23 +2278,18 @@ export class ObdBleSession {
     this.requireAdapter();
     await this.waitLeave();
     await this.elm!.useUdsProfile(protocol);
+    const { parseSubaruDtcRead } = await import("./subaru-dtc");
     const readCodes = async (tx: number, rx: number): Promise<string[]> => {
-      try {
-        const raw = await this.udsExchange(tx, rx, "1902FF", 2_000);
-        const parsed = parseUdsResponse(raw, 0x19);
-        if (parsed.kind !== "positive") return [];
-        return parseUdsDtcs1902(parsed.payload)
-          .filter((d) => (d.statusByte & 0x09) !== 0)
-          .map((d) => d.code);
-      } catch {
-        return [];
-      }
+      const raw = await this.udsExchange(tx, rx, "1902FF", 2_000);
+      const result = parseSubaruDtcRead(raw, { rx });
+      if (result.dtcReadStatus !== "ok") throw new Error(`${tx.toString(16)}: ${result.rawStatus}`);
+      return result.dtcs.map((d) => d.code);
     };
 
     const meterBefore = await readCodes(0x783, 0x78b);
     const eyesightBefore = await readCodes(0x787, 0x78f);
-    const meterClear = await this.clearModuleDtcsSafe(protocol, "783", "78B");
-    const eyesightClear = await this.clearModuleDtcsSafe(protocol, "787", "78F");
+    const meterClear = await this.clearModuleDtcsSafe(protocol, "783", "78B", null, "subaru");
+    const eyesightClear = await this.clearModuleDtcsSafe(protocol, "787", "78F", null, "subaru");
     const meterAfter = await readCodes(0x783, 0x78b);
     const eyesightAfter = await readCodes(0x787, 0x78f);
     return { meterBefore, eyesightBefore, meterClear, eyesightClear, meterAfter, eyesightAfter };

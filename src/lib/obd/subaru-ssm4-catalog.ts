@@ -187,7 +187,8 @@ export interface Ssm4SignalDef {
   protocol: "ssm-a8" | "uds-22" | "obd-01";
   addressOrDid: string; // 6-hex for SSM A8 (e.g. "000008"), 4-hex for UDS 22 (e.g. "1041"), 2-hex for OBD 01 (e.g. "0C")
   byteIndex?: number;
-  byteLen: 1 | 2 | 4;
+  byteLen: 1 | 2 | 3 | 4;
+  littleEndian?: boolean;
   /** Minimum data length after DID/PID echo required to decode multi-slot frames safely. */
   minDataLen?: number;
   signed?: boolean;
@@ -201,6 +202,7 @@ export interface Ssm4SignalDef {
   min: number;
   max: number;
   enums?: Record<number, string>;
+  enumDefault?: string;
   decodeKind?:
     | "temp-c"
     | "cvt-c"
@@ -2964,7 +2966,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     shortName: "DR_FL",
     unit: "",
     protocol: "uds-22",
-    addressOrDid: "104B",
+    addressOrDid: "104A",
     byteIndex: 0,
     byteLen: 1,
     mul: 1,
@@ -2985,7 +2987,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     shortName: "DR_FR",
     unit: "",
     protocol: "uds-22",
-    addressOrDid: "104A",
+    addressOrDid: "104B",
     byteIndex: 0,
     byteLen: 1,
     mul: 1,
@@ -5600,13 +5602,13 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     enums: { 0x00: "ВЫКЛ", 0xff: "ВКЛ" },
   },
   {
-    id: "biu-low-beam-lh",
+    id: "biu-passenger-lock",
     ecuId: 170,
     systemIds: ["sys-biu"],
-    customList: "Lighting & Wipers",
-    nameEn: "Low beam output",
-    nameRu: "Выход ближнего света фар (BIU)",
-    shortName: "LO_LH",
+    customList: "Doors & Locks",
+    nameEn: "Passenger's seat lock status SW input",
+    nameRu: "Сигнал блокировки замка со стороны пассажира",
+    shortName: "P_LOCK",
     unit: "",
     protocol: "uds-22",
     addressOrDid: "1061",
@@ -5630,7 +5632,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     shortName: "DEICER",
     unit: "",
     protocol: "uds-22",
-    addressOrDid: "106B",
+    addressOrDid: "106E",
     byteIndex: 0,
     byteLen: 1,
     mul: 1,
@@ -5651,7 +5653,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     shortName: "R_DEF",
     unit: "",
     protocol: "uds-22",
-    addressOrDid: "106C",
+    addressOrDid: "1064",
     byteIndex: 0,
     byteLen: 1,
     mul: 1,
@@ -6033,7 +6035,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     shortName: "PRG_LC",
     unit: "",
     protocol: "uds-22",
-    addressOrDid: "1025",
+    addressOrDid: "1028",
     byteIndex: 0,
     byteLen: 1,
     mul: 1,
@@ -6804,7 +6806,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 2,
     min: 0,
-    max: 25,
+    max: 20.95,
   },
   {
     id: "pw-pos-status",
@@ -6824,8 +6826,11 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 0,
     min: 0,
-    max: 255,
-    enums: { 0x00: "Закрыто", 0x01: "Частично открыто", 0x02: "Полностью открыто", 0xff: "Не обучено" },
+    max: 7,
+    enums: {
+      0: "Не определено", 1: "Полностью открыто", 2: "Полностью закрыто", 3: "Прочее",
+      4: "Не определено", 5: "Не определено", 6: "Не определено", 7: "Не определено",
+    },
   },
   {
     id: "pw-pulse-curr",
@@ -6853,8 +6858,8 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     ecuId: 3701,
     systemIds: ["sys-pwd", "sys-pwp", "sys-pwrr", "sys-pwrl"],
     customList: "Power Window",
-    nameEn: "Initialization Mode",
-    nameRu: "Статус инициализации авторежима стекла",
+    nameEn: "ECU Control Mode",
+    nameRu: "Режим управления ЭБУ стеклоподъёмника",
     shortName: "PW_INI",
     unit: "",
     protocol: "uds-22",
@@ -6866,19 +6871,19 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 0,
     min: 0,
-    max: 255,
-    enums: { 0x00: "Инициализирован", 0x01: "Не обучен", 0xff: "Не обучен" },
+    max: 3,
+    enums: { 0: "Не инициализировано 1", 1: "Нет определения", 2: "Не инициализировано 2", 3: "Инициализировано" },
   },
 
   // Power Window Master Switch (PWS · 750->758 N_TA=EC) — 12560_DTM.xml (BitPos=7, 1b)
   {
-    id: "pws-drv-up",
+    id: "pws-drv-auto",
     ecuId: 3705,
     systemIds: ["sys-pws"],
     customList: "Master Switch",
-    nameEn: "Driver Manual UP Switch",
-    nameRu: "Кнопка подъёма стекла водителя UP",
-    shortName: "PWS_DU",
+    nameEn: "Driver Auto Switch State",
+    nameRu: "Авторежим переключателя стекла водителя",
+    shortName: "PWS_DA",
     unit: "",
     protocol: "uds-22",
     addressOrDid: "2004",
@@ -6894,13 +6899,13 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     enums: { 0: "ВЫКЛ", 1: "ВКЛ" },
   },
   {
-    id: "pws-drv-dn",
+    id: "pws-drv-auto-fault",
     ecuId: 3705,
     systemIds: ["sys-pws"],
     customList: "Master Switch",
-    nameEn: "Driver Manual DOWN Switch",
-    nameRu: "Кнопка опускания стекла водителя DOWN",
-    shortName: "PWS_DD",
+    nameEn: "Driver Auto Switch Present ON Trouble",
+    nameRu: "Неисправность включения авторежима стекла водителя",
+    shortName: "PWS_DA_ERR",
     unit: "",
     protocol: "uds-22",
     addressOrDid: "2005",
@@ -6913,7 +6918,7 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     decimals: 0,
     min: 0,
     max: 1,
-    enums: { 0: "ВЫКЛ", 1: "ВКЛ" },
+    enums: { 0: "Не обнаружено", 1: "Обнаружено" },
   },
   {
     id: "pws-pas-up",
@@ -7814,8 +7819,9 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 0,
     min: 0,
-    max: 255,
-    enums: { 0: "ВЫКЛ", 1: "LOW", 2: "MID", 3: "HIGH", 4: "EX-HIGH" },
+    max: 19,
+    enums: { 0: "ВЫКЛ", 1: "LOW", 2: "MID", 3: "HIGH", 0x13: "EX-HIGH" },
+    enumDefault: "Неисправность",
   },
   {
     id: "vs-vent-pas",
@@ -7835,8 +7841,9 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 0,
     min: 0,
-    max: 255,
-    enums: { 0: "ВЫКЛ", 1: "LOW", 2: "MID", 3: "HIGH", 4: "EX-HIGH" },
+    max: 19,
+    enums: { 0: "ВЫКЛ", 1: "LOW", 2: "MID", 3: "HIGH", 0x13: "EX-HIGH" },
+    enumDefault: "Неисправность",
   },
   {
     id: "vs-heat-drv",
@@ -7856,8 +7863,9 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 0,
     min: 0,
-    max: 255,
+    max: 3,
     enums: { 0: "ВЫКЛ", 1: "LOW", 2: "MID", 3: "HIGH" },
+    enumDefault: "Неисправность",
   },
   {
     id: "vs-heat-pas",
@@ -7877,8 +7885,9 @@ export const SSM4_SIGNALS: readonly Ssm4SignalDef[] = [
     offset: 0,
     decimals: 0,
     min: 0,
-    max: 255,
+    max: 3,
     enums: { 0: "ВЫКЛ", 1: "LOW", 2: "MID", 3: "HIGH" },
+    enumDefault: "Неисправность",
   },
 ];
 
@@ -8290,21 +8299,15 @@ export const SSM4_CUSTOMIZE_ITEMS: readonly Ssm4CustomizeItem[] = [
 
 export function matchSsm4VehicleByVin(vin: string | null | undefined): Ssm4VehicleModel | null {
   if (!vin) return null;
-  const clean = vin.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (clean.length < 5) return null;
+  const clean = vin.trim().toUpperCase();
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(clean)) return null;
   for (const v of SSM4_VEHICLES) {
     if (v.vinPrefixes.some((prefix) => clean.startsWith(prefix))) {
       return v;
     }
   }
-  for (const v of SSM4_VEHICLES) {
-    if (v.chassisCodes.some((code) => clean.includes(code))) {
-      return v;
-    }
-  }
-  if (clean.startsWith("JF1") || clean.startsWith("JF2") || clean.startsWith("4S3") || clean.startsWith("4S4")) {
-    return SSM4_VEHICLES[0]!;
-  }
+  // WMI alone identifies a manufacturer, not the model. In particular an
+  // unknown chassis must never silently acquire the first (Forester) profile.
   return null;
 }
 
@@ -8318,11 +8321,13 @@ export function decodeSsm4SignalPayload(
     data = payloadAfterSid;
   } else if (signal.protocol === "uds-22") {
     // Positive response to 22 DID_HI DID_LO is 62 DID_HI DID_LO <val...>
-    if (payloadAfterSid.length < 3) return null;
+    if (payloadAfterSid.length < 3 || !/^[0-9a-f]{4}$/i.test(signal.addressOrDid)) return null;
+    const did = Number.parseInt(signal.addressOrDid, 16);
+    if (payloadAfterSid[0] !== (did >>> 8) || payloadAfterSid[1] !== (did & 0xff)) return null;
     data = payloadAfterSid.slice(2);
   } else {
     // Positive response to 01 PID is 41 PID <val...>
-    if (payloadAfterSid.length < 2) return null;
+    if (payloadAfterSid.length < 2 || payloadAfterSid[0] !== parseInt(signal.addressOrDid, 16)) return null;
     data = payloadAfterSid.slice(1);
   }
 
@@ -8334,7 +8339,7 @@ export function decodeSsm4SignalPayload(
     const slot = signal.byteIndex ?? 0;
     // SSM4 12073_DTM.xml (SGP): 16 bytes = 4 x 32-bit IDs (FL, FR, RR, RL)
     // SSM4 12071_DTM.xml (Gen4): 12 bytes = 4 x 24-bit IDs (FL, FR, RR, RL)
-    const width = data.length >= 16 ? 4 : data.length >= 12 ? 3 : 0;
+    const width = data.length === 16 ? 4 : data.length === 12 ? 3 : 0;
     if (width === 0 || slot * width + width > data.length) return null;
     const idBytes = data.slice(slot * width, slot * width + width);
     const allZero = idBytes.every((b) => b === 0x00);
@@ -8351,8 +8356,8 @@ export function decodeSsm4SignalPayload(
 
   if (signal.decodeKind === "hex-bytes") {
     const slice = data.slice(start, start + signal.byteLen);
-    const hex = slice.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
-    return { text: `0x${hex.replace(/\s+/g, "")}`, numeric: slice[0] ?? null };
+    const hex = slice.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("");
+    return { text: `0x${hex}`, numeric: Number.parseInt(hex, 16) };
   }
 
   if (signal.decodeKind === "tpms-status") {
@@ -8367,45 +8372,39 @@ export function decodeSsm4SignalPayload(
       0x0f: "NORMAL (ОК)",
       0x80: "NORMAL (ОК)",
     };
-    const lowNibble = code & 0x0f;
     const mapped =
       signal.enums?.[code] ??
       TPMS_FN_MAP[code] ??
-      TPMS_FN_MAP[lowNibble] ??
       `Код 0x${code.toString(16).padStart(2, "0").toUpperCase()}`;
     return { text: mapped, numeric: code };
   }
 
   let raw = 0;
-  if (signal.byteLen === 1) {
-    raw = data[start]!;
-    if (signal.signed && raw >= 0x80) raw -= 0x100;
-  } else if (signal.byteLen === 4) {
-    const i32 =
-      (data[start]! << 24) |
-      (data[start + 1]! << 16) |
-      (data[start + 2]! << 8) |
-      data[start + 3]!;
-    raw = signal.signed ? i32 : i32 >>> 0;
-  } else {
-    raw = (data[start]! << 8) | data[start + 1]!;
-    if (signal.signed && raw >= 0x8000) raw -= 0x10000;
+  for (let i = 0; i < signal.byteLen; i++) {
+    const index = signal.littleEndian ? signal.byteLen - 1 - i : i;
+    raw = raw * 256 + data[start + index]!;
   }
 
   if (signal.bitMask != null) {
     const shift = signal.bitShift ?? 0;
-    raw = (raw >>> shift) & signal.bitMask;
+    raw = ((raw >>> shift) & signal.bitMask) >>> 0;
+  }
+  // Sign-extend the extracted field, not the containing byte(s).
+  if (signal.signed) {
+    const range = signal.bitMask != null ? signal.bitMask + 1 : 2 ** (8 * signal.byteLen);
+    if (raw >= range / 2) raw -= range;
   }
 
   if (signal.bitIndex != null) {
     const bitVal = (raw >> signal.bitIndex) & 1;
-    const enumText = signal.enums?.[bitVal] ?? (bitVal === 1 ? "ON" : "OFF");
+    const enumText = signal.enums?.[bitVal] ?? signal.enumDefault ?? (bitVal === 1 ? "ON" : "OFF");
     return { text: enumText, numeric: bitVal };
   }
 
   if (signal.enums && signal.enums[raw] != null) {
     return { text: signal.enums[raw]!, numeric: raw };
   }
+  if (signal.enumDefault != null) return { text: signal.enumDefault, numeric: raw };
 
   if (signal.decodeKind === "fuel-sys") {
     const a = data[start]!;

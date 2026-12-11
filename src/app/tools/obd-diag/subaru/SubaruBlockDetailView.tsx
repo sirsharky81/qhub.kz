@@ -17,7 +17,7 @@ import {
   getSubaruBlockProfile,
   getSubaruBlockScanStatus,
   getSubaruCandidateCanTargets,
-  isSubaruTxSafeToClear,
+  subaruReadError,
   subaruTargetReportKey,
   type SubaruCanTargetPair,
   type SubaruFunctionTabId,
@@ -39,8 +39,10 @@ interface Props {
   setBusy: (busy: boolean) => void;
   setError: (error: string | null) => void;
   report?: ModuleDtcReport;
-  onScanSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
-  onClearSingle: (txHex: string, rxHex: string, title: string, nTaHex?: string) => void;
+  canScan: boolean;
+  safeToClear: boolean;
+  onScanSingle: () => void;
+  onClearSingle: () => void;
   onBackToList: () => void;
   vin?: string | null;
   vehicle?: Ssm4VehicleModel;
@@ -76,6 +78,8 @@ export function SubaruBlockDetailView({
   report,
   onScanSingle,
   onClearSingle,
+  canScan,
+  safeToClear,
   onBackToList,
   vin,
   vehicle,
@@ -97,6 +101,7 @@ export function SubaruBlockDetailView({
   const defaultSignalCount = system.id === "sys-tpm" ? Math.min(13, MAX_LIVE) : 10;
   const [customListFilter, setCustomListFilter] = useState<string>("ALL");
   const [sigQuery, setSigQuery] = useState("");
+  const [signalLimit, setSignalLimit] = useState(100);
   const [pickedIds, setPickedIds] = useState<string[]>(() =>
     profile.signals.slice(0, defaultSignalCount).map((s) => s.id),
   );
@@ -110,38 +115,19 @@ export function SubaruBlockDetailView({
   useScreenWakeLock(liveActive || bigScreenOpen);
 
   // Customize state
-  const [customizeValues, setCustomizeValues] = useState<Record<string, string>>({});
+  const [customizeValues, setCustomizeValues] = useState<Record<string, string | null>>({});
+  const customizeRun = useRef<symbol | null>(null);
+  useEffect(() => {
+    return () => {
+      customizeRun.current = null;
+    };
+  }, [profile.customizeItems, ready, session, activeTab]);
 
   // ECU Info state
   const [ecuInfoRows, setEcuInfoRows] = useState<EcuInfoRow[]>([]);
 
-  useEffect(() => {
-    liveStopRef.current = true;
-    setLiveActive(false);
-    setBigScreenOpen(false);
-    setLiveStatusNote(null);
-    setLiveValues({});
-    setLiveMinMax({});
-    setCustomizeValues({});
-    setEcuInfoRows([]);
-    setSelectedFn(null);
-    setCustomListFilter("ALL");
-    setSigQuery("");
-    setActiveTab("dtc");
-    setPickedIds(
-      profile.signals
-        .slice(0, system.id === "sys-tpm" ? Math.min(13, MAX_LIVE) : 10)
-        .map((s) => s.id),
-    );
-  }, [system.id, profile.signals]);
-
-  useEffect(() => {
-    if (!ready) {
-      liveStopRef.current = true;
-      setLiveActive(false);
-    }
-  }, [ready]);
-
+  // The parent keys this component by connection, vehicle and physical ECU.
+  // New reports on the same vehicle must not reset the selected tab.
   useEffect(() => {
     return () => {
       liveStopRef.current = true;
@@ -195,15 +181,27 @@ export function SubaruBlockDetailView({
     });
   };
 
+  const showMonitor = (dids: readonly { didHex: string }[]) => {
+    const wanted = new Set(dids.map((item) => item.didHex));
+    const signals = profile.signals.filter((s) => s.protocol === "uds-22" && wanted.has(s.addressOrDid));
+    setPickedIds(signals.slice(0, MAX_LIVE).map((s) => s.id));
+    setLiveValues({});
+    setLiveMinMax({});
+    setLiveStatusNote("Выбраны параметры для наблюдения. Управляющие команды не отправляются.");
+    setActiveTab("data-monitor");
+  };
+
   const toggleLiveMonitor = async () => {
     if (liveActive) {
       liveStopRef.current = true;
-      setLiveActive(false);
+      setLiveStatusNote("Завершение опроса…");
       return;
     }
-    if (!ready || pickedSignals.length === 0) return;
+    if (!ready || busy || pickedSignals.length === 0) return;
     liveStopRef.current = false;
+    setBusy(true);
     setLiveActive(true);
+    setLiveValues({});
     setLiveStatusNote(null);
     setLiveMinMax({});
     setError(null);
@@ -214,6 +212,7 @@ export function SubaruBlockDetailView({
       system.rxHex,
       system.nTaHex,
       vehicleContext,
+      system.abbr,
     );
     const triedSessions = new Set<string>();
     const openedSessions = new Map<string, SubaruCanTargetPair>();
@@ -256,11 +255,7 @@ export function SubaruBlockDetailView({
     const isSessionIdle = () => session.phase === "idle";
 
     try {
-      if (system.txHex.trim().toUpperCase() === "787") {
-        await session.prepareSubaruGateway();
-      }
-
-      let preferredTarget = candidates[0]!;
+      if (!candidates.length) throw new Error("Нет адреса для этого блока.");
       const resolvedTargetByReq = new Map<string, SubaruCanTargetPair | null>();
       let passCount = 0;
       let recoveredChannelOnce = false;
@@ -320,7 +315,7 @@ export function SubaruBlockDetailView({
           const baseOrder: SubaruCanTargetPair[] =
             cachedTarget != null
               ? [cachedTarget, ...candidates.filter((c) => targetKey(c) !== targetKey(cachedTarget))]
-              : [preferredTarget, ...candidates.filter((c) => targetKey(c) !== targetKey(preferredTarget))];
+              : candidates;
 
           const tryOrder: SubaruCanTargetPair[] =
             cachedTarget != null
@@ -449,7 +444,6 @@ export function SubaruBlockDetailView({
 
           if (matchedDecodedById && matchedTarget) {
             resolvedTargetByReq.set(cleanReq, matchedTarget);
-            preferredTarget = matchedTarget;
             for (const sig of group.signals) {
               const decoded = matchedDecodedById[sig.id] ?? null;
               if (decoded) positiveCount++;
@@ -480,7 +474,7 @@ export function SubaruBlockDetailView({
           triedSessions.clear();
           silentTargets.clear();
           resolvedTargetByReq.clear();
-          preferredTarget = candidates[0]!;
+          setLiveValues({});
           try {
             await session.recoverUdsChannel("6");
             continue;
@@ -510,11 +504,11 @@ export function SubaruBlockDetailView({
       }
     } catch (err) {
       if (!isSessionIdle()) {
+        setLiveValues({});
         setError(err instanceof Error ? err.message : "Сбой Data Monitor");
       }
     } finally {
       liveStopRef.current = true;
-      setLiveActive(false);
       if (!isSessionIdle()) {
         for (const activeTarget of openedSessions.values()) {
           if (activeTarget.txHex === "763" || activeTarget.txHex === "750") continue;
@@ -533,6 +527,9 @@ export function SubaruBlockDetailView({
           }
         }
       }
+      setLiveActive(false);
+      setLiveStatusNote((s) => s === "Завершение опроса…" ? "Опрос остановлен. Показаны последние значения." : s);
+      setBusy(false);
     }
   };
 
@@ -545,13 +542,12 @@ export function SubaruBlockDetailView({
       system.rxHex,
       system.nTaHex,
       vehicleContext,
+      system.abbr,
     );
     const opened = new Map<string, SubaruCanTargetPair>();
     const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
-      if (system.txHex.trim().toUpperCase() === "787") {
-        await session.prepareSubaruGateway();
-      }
+      if (!candidates.length) throw new Error("Нет адреса для этого блока.");
       let preferred = candidates[0]!;
       for (const c of candidates) {
         try {
@@ -605,7 +601,9 @@ export function SubaruBlockDetailView({
               false,
               target.nTaHex,
             );
-            if (parsed.kind === "positive") {
+            if (parsed.kind === "positive" && (p.sid === 0x22
+              ? parsed.payload.length > 2 && parsed.payload[0] * 256 + parsed.payload[1] === parseInt(p.didHex, 16)
+              : parsed.payload.length > 1 && parsed.payload[0] === parseInt(p.didHex.slice(-2), 16))) {
               preferred = target;
               resolvedValue = formatSubaruUserValue(parsed.payload, p.sid, target.txHex);
               break;
@@ -637,48 +635,40 @@ export function SubaruBlockDetailView({
   };
 
   const readCustomizeCurrent = async () => {
-    if (!ready || profile.customizeItems.length === 0) return;
-    setBusy(true);
-    setError(null);
+    if (!ready || busy || liveActive || profile.customizeItems.length === 0) return;
     const candidates = getSubaruCandidateCanTargets(
       system.txHex,
       system.rxHex,
       system.nTaHex,
       vehicleContext,
+      system.abbr,
     );
-    const opened = new Map<string, SubaruCanTargetPair>();
-    const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
+    if (!candidates.length) {
+      setError("Нет подтверждённого адреса блока для чтения Customize.");
+      return;
+    }
+    const run = Symbol();
+    customizeRun.current = run;
+    setBusy(true);
+    setError(null);
+    setCustomizeValues({});
     try {
-      if (system.txHex.trim().toUpperCase() === "787") {
-        await session.prepareSubaruGateway();
-      }
-      let preferred = candidates[0]!;
-      for (const c of candidates) {
-        try {
-          await session.sendUds("6", c.txHex, c.rxHex, "10 03", false, c.nTaHex);
-          opened.set(targetKey(c), c);
-          preferred = c;
-          break;
-        } catch {
-          /* try next candidate */
-        }
+      const groups = new Map<string, (typeof profile.customizeItems)[number][]>();
+      for (const item of profile.customizeItems) {
+        if (!item.decode || !/^(?!35)[0-9A-F]{4}$/.test(item.didHex)) continue;
+        const group = groups.get(item.didHex) ?? [];
+        group.push(item);
+        groups.set(item.didHex, group);
       }
 
-      const uniqueDids = Array.from(new Set(profile.customizeItems.map((i) => i.didHex.toUpperCase())));
-      const didResponses: Record<string, string> = {};
-      for (const did of uniqueDids) {
-        const order = [preferred, ...candidates.filter((c) => targetKey(c) !== targetKey(preferred))];
-        let text = "Нет ответа / отказ";
-        for (const target of order) {
-          const key = targetKey(target);
-          if (!opened.has(key)) {
-            opened.set(key, target);
-            try {
-              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex);
-            } catch {
-              /* ignore */
-            }
-          }
+      // Stay in the default session. Once a DID echo identifies a responding
+      // target, do not mix data from other candidate ECUs into this snapshot.
+      let targets = candidates;
+      for (const [did, items] of groups) {
+        const id = parseInt(did, 16);
+        let data: number[] | undefined;
+        for (const target of targets) {
+          if (run !== customizeRun.current) return;
           try {
             const { parsed } = await session.sendUds(
               "6",
@@ -687,39 +677,35 @@ export function SubaruBlockDetailView({
               `22 ${did.slice(0, 2)} ${did.slice(2)}`,
               false,
               target.nTaHex,
+              { timeoutMs: 1_500 },
             );
-            if (parsed.kind === "positive") {
-              preferred = target;
-              text = formatSubaruUserValue(parsed.payload, 0x22, target.txHex);
-              break;
-            }
+            const { payload } = parsed;
+            if (
+              parsed.kind !== "positive" || parsed.sid !== 0x22 || payload.length < 3 ||
+              payload[0] !== (id >> 8) || payload[1] !== (id & 0xff)
+            ) continue;
+            data = payload.slice(2);
+            targets = [target];
+            break;
           } catch {
-            text = "Ошибка чтения";
+            // No verified response from this target.
           }
         }
-        didResponses[did] = text;
+        if (run !== customizeRun.current) return;
+        const values: Record<string, string | null> = {};
+        for (const item of items) {
+          values[item.id] = data ? item.decode?.(data) ?? null : null;
+        }
+        setCustomizeValues((prev) => ({ ...prev, ...values }));
       }
-      const next: Record<string, string> = {};
-      for (const item of profile.customizeItems) {
-        next[item.id] = didResponses[item.didHex.toUpperCase()] ?? "—";
-      }
-      setCustomizeValues(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка чтения Customize");
     } finally {
-      for (const target of opened.values()) {
-        try {
-          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false, target.nTaHex);
-        } catch {
-          /* ignore */
-        }
-      }
       setBusy(false);
     }
   };
 
   const scanStatus = getSubaruBlockScanStatus(report);
-  const safeToClear = isSubaruTxSafeToClear(system.txHex);
 
   return (
     <div className="space-y-3">
@@ -728,6 +714,7 @@ export function SubaruBlockDetailView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
+            disabled={busy}
             onClick={onBackToList}
             className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-100"
           >
@@ -758,7 +745,8 @@ export function SubaruBlockDetailView({
                     ? "History DTC"
                     : scanStatus === "no_dtc"
                       ? "No DTC"
-                      : "Нет ответа"}
+                      : scanStatus === "no_stored" ? "OBD · нет сохранённых кодов"
+                      : subaruReadError(scanStatus) ?? "Нет ответа"}
               </span>
             )}
           </div>
@@ -777,7 +765,8 @@ export function SubaruBlockDetailView({
               <button
                 key={tabId}
                 type="button"
-                onClick={() => setActiveTab(tabId)}
+                disabled={busy}
+                onClick={() => { setConfirmClear(false); setActiveTab(tabId); }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   active
                     ? "bg-gray-900 text-white shadow-2xs"
@@ -806,15 +795,8 @@ export function SubaruBlockDetailView({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={!ready || busy}
-                onClick={() =>
-                  onScanSingle(
-                    system.txHex,
-                    system.rxHex,
-                    `${system.nameEn} (${system.abbr})`,
-                    system.nTaHex,
-                  )
-                }
+                disabled={!ready || busy || !canScan}
+                onClick={() => { setConfirmClear(false); onScanSingle(); }}
                 className="rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
               >
                 Считать ошибки
@@ -830,29 +812,27 @@ export function SubaruBlockDetailView({
                 </button>
               ) : (
                 <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
-                  Только чтение (защита калибровок)
+                  {canScan ? "Очистка доступна после подтверждения кодов и адреса блока" : "Нет таблицы DTC для этого блока"}
                 </span>
               )}
             </div>
           </div>
 
-          {confirmClear && (
+          {confirmClear && safeToClear && (
             <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-xs space-y-2">
               <div className="font-bold text-red-950">
                 Очистить ошибки в блоке {system.nameEn}?
               </div>
+              {report?.dtcReadService === 0x03 && (
+                <p>Очистка OBD также сбросит готовность экологических мониторов.</p>
+              )}
               <div className="flex gap-2">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
                     setConfirmClear(false);
-                    onClearSingle(
-                      system.txHex,
-                      system.rxHex,
-                      `${system.nameEn} (${system.abbr})`,
-                      system.nTaHex,
-                    );
+                    onClearSingle();
                   }}
                   className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
                 >
@@ -873,10 +853,16 @@ export function SubaruBlockDetailView({
             <p className="text-xs text-gray-500">
               Нажмите «Считать ошибки» для опроса этого блока.
             </p>
+          ) : subaruReadError(scanStatus) ? (
+            <p className="text-xs text-orange-800">
+              {subaruReadError(scanStatus)}. Результат проверки не подтверждён. {report.rawStatus}
+            </p>
           ) : !report.responded ? (
             <p className="text-xs text-gray-500">
               Блок не ответил ({report.rawStatus}).
             </p>
+          ) : scanStatus === "no_stored" ? (
+            <p className="text-xs text-blue-800">Сохранённых кодов OBD нет. Полный список DTC блока не проверен.</p>
           ) : report.dtcs.length === 0 ? (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
               No DTC · Ошибок в блоке не обнаружено.
@@ -887,7 +873,7 @@ export function SubaruBlockDetailView({
                 const sev = classifySubaruDtcStatus(dtc);
                 return (
                   <li
-                    key={dtc.code}
+                    key={`${dtc.code}-${dtc.statusByte}`}
                     className="rounded-lg border border-gray-200 bg-gray-50 p-2.5 text-xs"
                   >
                     <div className="flex flex-wrap items-center gap-2">
@@ -993,7 +979,7 @@ export function SubaruBlockDetailView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!ready || pickedSignals.length === 0}
+                  disabled={!ready || (busy && !liveActive) || pickedSignals.length === 0}
                   onClick={() => void toggleLiveMonitor()}
                   className={`rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-40 ${
                     liveActive ? "bg-amber-600 hover:bg-amber-700" : "bg-emerald-600 hover:bg-emerald-700"
@@ -1037,14 +1023,14 @@ export function SubaruBlockDetailView({
                 <input
                   type="search"
                   value={sigQuery}
-                  onChange={(e) => setSigQuery(e.target.value)}
+                  onChange={(e) => { setSigQuery(e.target.value); setSignalLimit(100); }}
                   placeholder="Фильтр параметров…"
                   className="w-full sm:w-56 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 {customLists.length > 1 && (
                   <select
                     value={customListFilter}
-                    onChange={(e) => setCustomListFilter(e.target.value)}
+                    onChange={(e) => { setCustomListFilter(e.target.value); setSignalLimit(100); }}
                     className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs"
                   >
                     {customLists.map((cl) => (
@@ -1056,6 +1042,7 @@ export function SubaruBlockDetailView({
                 )}
                 <button
                   type="button"
+                  disabled={liveActive}
                   onClick={() =>
                     setPickedIds(visibleSignals.slice(0, MAX_LIVE).map((s) => s.id))
                   }
@@ -1065,6 +1052,7 @@ export function SubaruBlockDetailView({
                 </button>
                 <button
                   type="button"
+                  disabled={liveActive}
                   onClick={() => setPickedIds([])}
                   className="rounded border border-gray-300 bg-white px-2 py-1 text-[11px] text-gray-700"
                 >
@@ -1072,7 +1060,7 @@ export function SubaruBlockDetailView({
                 </button>
               </div>
               <div className="max-h-56 overflow-y-auto divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
-                {visibleSignals.map((sig) => {
+                {visibleSignals.slice(0, signalLimit).map((sig) => {
                   const checked = pickedIds.includes(sig.id);
                   return (
                     <label
@@ -1083,6 +1071,7 @@ export function SubaruBlockDetailView({
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={liveActive || (!checked && pickedIds.length >= MAX_LIVE)}
                           onChange={() => toggleSignal(sig.id)}
                         />
                         <span className="truncate font-medium text-gray-900">
@@ -1097,6 +1086,12 @@ export function SubaruBlockDetailView({
                     </label>
                   );
                 })}
+                {visibleSignals.length > signalLimit && (
+                  <button type="button" className="w-full p-2 text-xs text-blue-800"
+                    onClick={() => setSignalLimit((n) => n + 100)}>
+                    Показать ещё ({signalLimit} из {visibleSignals.length})
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -1116,7 +1111,7 @@ export function SubaruBlockDetailView({
               F4 Active Test · Активные тесты исполнительных механизмов
             </h4>
             <p className="text-[11px] text-gray-500">
-              Выберите тест — откроется отдельная страница теста с условиями и управлением.
+              Справочные тесты не запускаются. Наличие пункта в базе не подтверждает поддержку на автомобиле.
             </p>
           </div>
           {profile.activeTests.length === 0 ? (
@@ -1128,8 +1123,9 @@ export function SubaruBlockDetailView({
               {profile.activeTests.map((test) => (
                 <button
                   key={test.id}
+                  disabled={test.referenceOnly || busy}
                   type="button"
-                  onClick={() => setSelectedFn({ kind: "active-test", item: test })}
+                  onClick={() => showMonitor(test.monitorDids)}
                   className="flex w-full items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-gray-900 hover:bg-white"
                 >
                   <div className="min-w-0">
@@ -1137,7 +1133,7 @@ export function SubaruBlockDetailView({
                     <div className="text-[11px] text-gray-600">{test.nameRu}</div>
                   </div>
                   <span className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-900">
-                    Открыть →
+                    {test.referenceOnly ? "Справочно" : "Мониторинг →"}
                   </span>
                 </button>
               ))}
@@ -1154,7 +1150,7 @@ export function SubaruBlockDetailView({
               F5 Work Support · Сервисные функции и калибровки блока {system.abbr}
             </h4>
             <p className="text-[11px] text-gray-500">
-              Выберите процедуру — откроется отдельная страница с описанием, предусловиями и запуском.
+              Справочные процедуры не запускаются. Доступные операции чтения отмечены отдельно.
             </p>
           </div>
 
@@ -1196,8 +1192,11 @@ export function SubaruBlockDetailView({
             {profile.workSupport.map((ws) => (
               <button
                 key={ws.id}
+                disabled={ws.referenceOnly || busy}
                 type="button"
-                onClick={() => setSelectedFn({ kind: "work-support", item: ws })}
+                onClick={() => ws.liveDids?.length
+                  ? showMonitor(ws.liveDids)
+                  : setSelectedFn({ kind: "work-support", item: ws })}
                 className="flex w-full items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-gray-900 hover:bg-white"
               >
                 <div className="min-w-0">
@@ -1205,7 +1204,7 @@ export function SubaruBlockDetailView({
                   <div className="text-[11px] text-gray-600">{ws.nameRu}</div>
                 </div>
                 <span className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-900">
-                  Открыть →
+                  {ws.referenceOnly ? "Справочно" : ws.liveDids?.length ? "Мониторинг →" : "Чтение →"}
                 </span>
               </button>
             ))}
@@ -1222,13 +1221,13 @@ export function SubaruBlockDetailView({
                 F6 Customize · Настройки персонализации блока {system.abbr}
               </h4>
               <p className="text-[11px] text-gray-500">
-                Считывает текущие настройки блока и показывает доступные варианты.
+                Только чтение. Набор поддерживаемых настроек зависит от комплектации.
               </p>
             </div>
             {profile.customizeItems.length > 0 && (
               <button
                 type="button"
-                disabled={!ready || busy}
+                disabled={!ready || busy || liveActive}
                 onClick={() => void readCustomizeCurrent()}
                 className="rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
               >
@@ -1239,7 +1238,7 @@ export function SubaruBlockDetailView({
 
           {profile.customizeItems.length === 0 ? (
             <p className="text-xs text-gray-500">
-              Параметры Customize для данного подмодуля объединены в основном блоке (например, BIU или A/C).
+              Для этого блока нет подтверждённых настроек для чтения.
             </p>
           ) : (
             <div className="space-y-2">
@@ -1249,25 +1248,25 @@ export function SubaruBlockDetailView({
                   className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2 text-xs"
                 >
                   <div>
-                    <div className="font-bold text-gray-900">{item.nameEn}</div>
-                    <div className="text-[11px] text-gray-600">{item.nameRu}</div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {item.options.map((opt) => (
-                      <span
-                        key={opt.labelEn}
-                        className="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] text-gray-700"
-                      >
-                        {opt.labelEn} ({opt.labelRu})
-                      </span>
-                    ))}
+                    <div className="font-bold text-gray-900">{item.nameRu}</div>
+                    <div className="text-[11px] text-gray-600">{item.nameEn}</div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-1.5 text-[11px]">
-                    <span className="text-gray-500">По умолчанию: {item.defaultText}</span>
-                    <span className="font-mono font-semibold text-emerald-700">
-                      {customizeValues[item.id] ?? "Не прочитано"}
+                    <span className="text-gray-500">Текущее значение</span>
+                    <span className={customizeValues[item.id] ? "font-semibold text-emerald-700" : "text-gray-500"}>
+                      {customizeValues[item.id] ?? (customizeValues[item.id] === null ? "Не подтверждено" : "Не прочитано")}
                     </span>
                   </div>
+                  <details className="text-[11px] text-gray-600">
+                    <summary className="cursor-pointer">Варианты SSM4 ({item.options.length})</summary>
+                    <ul className="mt-1 space-y-0.5">
+                      {item.options.map((opt, index) => (
+                        <li key={index}>
+                          {opt.labelRu}{opt.labelEn !== opt.labelRu && ` · ${opt.labelEn}`}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                   {item.noteRu && (
                     <div className="text-[10px] text-amber-800">{item.noteRu}</div>
                   )}

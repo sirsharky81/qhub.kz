@@ -66,6 +66,7 @@ describe("subaru-ssm4-modules", () => {
         safetyCritical: false,
         canSafeClear: true,
         responded,
+        dtcReadStatus: responded ? "ok" : "no_response",
         systemName: null,
         partNumber: null,
         diagVersion: null,
@@ -166,11 +167,8 @@ describe("subaru-ssm4-modules", () => {
       { txHex: "7A3", rxHex: "7AB" },
       { txHex: "7E1", rxHex: "7E9" },
     ]);
-    expect(getSubaruCandidateCanTargets("750", "758").map((t) => t.txHex)).toEqual([
-      "750",
-      "7B4",
-      "751",
-    ]);
+    // A gateway without its N_TA must not fall back to a keyless module.
+    expect(getSubaruCandidateCanTargets("750", "758")).toEqual([]);
 
     const picked = pickSubaruSystemReport(
       { txHex: "7E1" },
