@@ -1,4 +1,5 @@
 import type { Elm327Client } from "./elm327";
+import type { ObdBleSession } from "./obd-session";
 import { parseMode01Pid } from "./obd2";
 import {
   decodeSubaruCvtTempBytes,
@@ -29,6 +30,26 @@ const CVT_SOURCES: { tx: number; rx: number; did: string; title: string }[] = [
   { tx: 0x7a3, rx: 0x7ab, did: "1017", title: "TCM 7A3 · DID 1017" },
   { tx: 0x7e1, rx: 0x7e9, did: "1017", title: "TCM 7E1 · DID 1017" },
 ];
+
+/** Single-purpose query in the default session. Never open an extended session
+ * or run the full inspection (voltage, coolant and legacy DID probes) for speech. */
+export async function readCurrentCvtTemperature(
+  session: Pick<ObdBleSession, "sendUds">,
+  cancelled: () => boolean,
+) {
+  for (const { tx, rx, did } of CVT_SOURCES) {
+    if (cancelled()) break;
+    if (did !== "10D2") continue;
+    const response = await session.sendUds("6", tx.toString(16), rx.toString(16),
+      "22 10 D2", false, undefined, { timeoutMs: 1500 }).catch(() => null);
+    if (!response || cancelled()) continue;
+    const { parsed } = response;
+    if (parsed.kind !== "positive" || parsed.payload[0] !== 0x10 || parsed.payload[1] !== 0xd2) continue;
+    const temp = decodeSubaruCvtTempBytes(parsed.payload.slice(2));
+    if (temp) return temp.celsius;
+  }
+  return null;
+}
 
 function dataHex(data: number[]): string {
   return data.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
@@ -109,7 +130,6 @@ async function readCoolantC(elm: Elm327Client): Promise<number | null> {
 async function readTcmVolts(
   elm: Elm327Client,
   preferredTx: number = 0x7e1,
-  preferredRx: number = 0x7e9,
 ): Promise<string | null> {
   const pairs: Array<[number, number]> =
     preferredTx === 0x7a3
@@ -165,7 +185,7 @@ export async function readSubaruCvtFluidTemp(elm: Elm327Client): Promise<SubaruC
       failures.push(`${src.title}: байт ${dataHex(read.data)} вне шкалы A−50`);
       continue;
     }
-    const tcmVolts = await readTcmVolts(elm, src.tx, src.rx);
+    const tcmVolts = await readTcmVolts(elm, src.tx);
     return {
       tempC: temp.celsius,
       source: src.title,

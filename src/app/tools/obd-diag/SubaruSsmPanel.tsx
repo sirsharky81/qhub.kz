@@ -23,6 +23,7 @@ import { parseUdsResponse } from "@/lib/obd/uds";
 import { SubaruAllFaultsView } from "./subaru/SubaruAllFaultsView";
 import { SubaruBlockDetailView } from "./subaru/SubaruBlockDetailView";
 import { SubaruBlockListView } from "./subaru/SubaruBlockListView";
+import { useObservations } from "./subaru/useDriverAssistant";
 
 interface Props {
   session: ObdBleSession;
@@ -54,6 +55,7 @@ function SubaruConnection({
   vinHint,
   onActivity,
 }: Props) {
+  const observations = useObservations();
   const [mainTab, setMainTab] = useState<SubaruMainTab>("faults");
   const [selectedSystemId, setSelectedSystemId] = useState<string | null>(null);
 
@@ -85,6 +87,7 @@ function SubaruConnection({
     t.primarySystemId === selectedSystemId &&
     t.key === subaruTargetReportKey(selectedReport.txHex, selectedReport.nTaHex));
   const resetVehicle = useCallback(() => {
+    observations?.reset();
     setSelectedSystemId(null);
     setReportsByTx({});
     setVin(null);
@@ -92,7 +95,7 @@ function SubaruConnection({
     setScanProgress(null);
     setScanDoneCount(0);
     setStatusMsg(null);
-  }, []);
+  }, [observations]);
 
   useEffect(() => {
     stopScanRef.current = false;
@@ -188,6 +191,8 @@ function SubaruConnection({
 
   const scan = async (list: SubaruScanTarget[], all = false) => {
     if (!ready || busy || scanning || !list.length) return;
+    const generation = observations?.generation;
+    observations?.invalidateReport();
     stopScanRef.current = false;
     setScanning(all);
     setBusy(true);
@@ -204,6 +209,7 @@ function SubaruConnection({
         setScanDoneCount(partial.length);
         setReportsByTx(reportsByTarget(partial));
       } : undefined, () => stopScanRef.current, list, "subaru");
+      if (observations && observations.generation === generation) observations.scanned(reports, list.length);
       setReportsByTx((prev) => ({ ...prev, ...reportsByTarget(reports) }));
       if (all) {
         const count = reports.filter((r) => r.dtcReadStatus === "ok").length;
@@ -225,6 +231,9 @@ function SubaruConnection({
     if (!ready || busy || scanning) return;
     const eligible = list.filter((t) => canClearSubaruReport(reportsByTx[t.key], t));
     if (!eligible.length) return;
+    const generation = observations?.generation;
+    observations?.invalidateReport();
+    const verifiedReports: ModuleDtcReport[] = [];
     stopScanRef.current = false;
     setBusy(true);
     setError(null);
@@ -241,7 +250,10 @@ function SubaruConnection({
           const result = await clearAndVerifySubaruTarget(
             session, target, reportsByTx[target.key], () => stopScanRef.current,
           );
-          if (result) setReportsByTx((prev) => ({ ...prev, [target.key]: result }));
+          if (result) {
+            verifiedReports.push(result);
+            setReportsByTx((prev) => ({ ...prev, [target.key]: result }));
+          }
           const status = getSubaruBlockScanStatus(result ?? undefined);
           if (status === "no_dtc" || status === "no_stored") verified++;
           else failed.push(target.abbr);
@@ -249,6 +261,7 @@ function SubaruConnection({
           failed.push(`${target.abbr}: ${err instanceof Error ? err.message : "ошибка связи"}`);
         }
       }
+      if (observations && observations.generation === generation) observations.scanned(verifiedReports, eligible.length);
       const summary = `Очистка подтверждена повторным чтением: ${verified} из ${eligible.length}.`;
       if (failed.length) setError(`${summary} Остались ошибки или нет подтверждения: ${failed.join(", ")}.`);
       else setStatusMsg(summary);

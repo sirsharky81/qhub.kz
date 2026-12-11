@@ -134,6 +134,8 @@ export interface LivePidReading {
   def: LivePidDefinition;
   value: number | null;
   raw: string;
+  /** Timestamp of the response, not the last sweep that returned this cached PID. */
+  measuredAt?: number;
 }
 
 export interface FreezeFrameReport {
@@ -2409,7 +2411,8 @@ export class ObdBleSession {
     };
   }
 
-  async readLivePids(onlyPids?: ReadonlySet<string>): Promise<LivePidReading[]> {
+  async readLivePids(onlyPids?: ReadonlySet<string>, strictSelection = false): Promise<LivePidReading[]> {
+    if (strictSelection && !onlyPids?.size) return [];
     await this.leaveSpecialMode();
     this.requireVehicle();
     const supported = LIVE_PIDS.filter(
@@ -2424,7 +2427,7 @@ export class ObdBleSession {
               (wantsBoost && (def.pid === "010B" || def.pid === "0187" || def.pid === "0170" || def.pid === "0133")),
           )
         : supported;
-    const visible = filtered.length > 0 ? filtered : supported;
+    const visible = filtered.length > 0 || strictSelection ? filtered : supported;
     const refreshSlow = (onlyPids && onlyPids.size > 0) || this.sweep % 4 === 0;
     this.sweep += 1;
     const todo = visible.filter((def) => def.pace === "fast" || refreshSlow);
@@ -2457,6 +2460,7 @@ export class ObdBleSession {
       const boostEntry: LivePidReading = {
         def: BOOST_DERIVED_PID,
         value: boostBar,
+        measuredAt: mapReading?.measuredAt,
         raw: mapReading?.raw ?? "",
       };
       const mapIdx = out.findIndex((item) => item.def.pid === "0187" || item.def.pid === "010B");
@@ -2686,6 +2690,7 @@ export class ObdBleSession {
         this.readingCache.set(def.pid, {
           def,
           value: def.decode(bytes),
+          measuredAt: Date.now(),
           raw,
         });
       }
@@ -2709,6 +2714,7 @@ export class ObdBleSession {
       this.readingCache.set(def.pid, {
         def,
         value: slice && slice.length >= def.bytes ? def.decode(slice) : null,
+        measuredAt: Date.now(),
         raw,
       });
     } catch (error) {

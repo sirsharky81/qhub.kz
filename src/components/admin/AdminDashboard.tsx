@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ADMIN_PANEL_PATH } from "@/lib/admin/panel-path";
 import { MessengerWhitelistSection } from "@/components/admin/MessengerWhitelistSection";
@@ -14,6 +14,7 @@ import { KzMapsModerationSection } from "@/components/admin/KzMapsModerationSect
 import { EtacsAdminSection } from "@/components/admin/EtacsAdminSection";
 import { SubaruCodingWhitelistSection } from "@/components/admin/SubaruCodingWhitelistSection";
 import { SubaruManualWhitelistSection } from "@/components/admin/SubaruManualWhitelistSection";
+import { SubaruVoiceSection } from "@/components/admin/SubaruVoiceSection";
 
 interface AdminAppRow {
   id: string;
@@ -34,31 +35,30 @@ export function AdminDashboard() {
   const [newPassword, setNewPassword] = useState("");
   const [pwdLoading, setPwdLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "apps" | "messenger" | "push" | "kzmaps" | "etacs" | "subaru" | "manual"
+    "apps" | "messenger" | "push" | "kzmaps" | "etacs" | "subaru" | "manual" | "voice"
   >("apps");
 
-  const loadApps = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/admin/apps");
-      if (res.status === 401) {
-        router.push(`/${ADMIN_PANEL_PATH}/login`);
-        return;
-      }
-      if (!res.ok) throw new Error("load failed");
-      const data = (await res.json()) as { apps: AdminAppRow[] };
-      setApps(data.apps);
-    } catch {
-      setError("Не удалось загрузить список");
-    } finally {
-      setLoading(false);
-    }
-  }, [router]);
-
   useEffect(() => {
-    loadApps();
-  }, [loadApps]);
+    const controller = new AbortController();
+    async function loadApps() {
+      try {
+        const res = await fetch("/api/admin/apps", { signal: controller.signal });
+        if (res.status === 401) {
+          router.push(`/${ADMIN_PANEL_PATH}/login`);
+          return;
+        }
+        if (!res.ok) throw new Error("load failed");
+        const data = (await res.json()) as { apps: AdminAppRow[] };
+        if (!controller.signal.aborted) setApps(data.apps);
+      } catch {
+        if (!controller.signal.aborted) setError("Не удалось загрузить список");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+    void loadApps();
+    return () => controller.abort();
+  }, [router]);
 
   async function toggleHidden(appId: string, hidden: boolean) {
     const res = await fetch("/api/admin/apps", {
@@ -116,6 +116,7 @@ export function AdminDashboard() {
             {activeTab === "kzmaps" && "Модерация предложенных мест KZ Maps."}
             {activeTab === "etacs" && "Управление тарифами, промокодами, заявками и разблокированными VIN в ETACS Coding."}
             {activeTab === "subaru" && "Whitelist номеров, которым разрешён вход в Subaru Coding."}
+            {activeTab === "voice" && "Облачные пояснения для помощника Subaru Diagnostics."}
             {activeTab === "manual" && "Номера, которым открыт ремонт-мануал. Файл целиком не скачивается."}
           </p>
         </div>
@@ -199,6 +200,15 @@ export function AdminDashboard() {
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab("voice")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "voice" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"
+          }`}
+        >
+          Subaru ИИ
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab("manual")}
           className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             activeTab === "manual" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"
@@ -263,6 +273,8 @@ export function AdminDashboard() {
       {activeTab === "etacs" && <EtacsAdminSection />}
 
       {activeTab === "subaru" && <SubaruCodingWhitelistSection />}
+
+      {activeTab === "voice" && <SubaruVoiceSection />}
 
       {activeTab === "manual" && <SubaruManualWhitelistSection />}
 

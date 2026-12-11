@@ -29,6 +29,8 @@ import {
 } from "./BrandDiagPanel";
 import { LiveBigScreenModal } from "./LiveBigScreenModal";
 import { LiveMetricCards } from "./LiveMetricCards";
+import { ObservationsContext, useDriverAssistant } from "./subaru/useDriverAssistant";
+import { VoicePanel } from "./subaru/VoicePanel";
 
 type ToolTab = "obd" | "brand-diag" | "mitsubishi" | "can";
 type ObdSubTab = "live" | "dtc" | "info";
@@ -109,6 +111,19 @@ export default function ObdDiagClient({
 
   const minMaxRef = useRef<Map<string, { min: number; max: number }>>(new Map());
   const pinnedRef = useRef<ReadonlySet<string>>(new Set());
+  const activeSweeps = useRef(0);
+  const { data: observations, reading, panel } = useDriverAssistant({
+    session,
+    reserved: busy || tab === "can" || isMitsuMode,
+    poll,
+    pollingNow: () => activeSweeps.current > 0,
+    showLive: (fullScreen) => {
+      setTab("obd");
+      setObdSubTab("live");
+      setPoll(true);
+      if (fullScreen) setBigScreenOpen(true);
+    },
+  });
 
   const { transport, ready: transportReady } = useObdTransportKind();
 
@@ -145,6 +160,13 @@ export default function ObdDiagClient({
   useEffect(() => {
     const session = sessionRef.current;
     session.setLinkLostHandler(() => {
+      observations.reset();
+      pendingLive.current = null;
+      minMaxRef.current.clear();
+      setPids([]);
+      setIdentity(null);
+      setDtcChecked(false);
+      setBigScreenOpen(false);
       setPoll(false);
       setPhase("idle");
       setAdapterLabel(null);
@@ -154,7 +176,7 @@ export default function ObdDiagClient({
       setLinkLostTick((tick) => tick + 1);
     });
     return () => session.setLinkLostHandler(null);
-  }, []);
+  }, [observations]);
 
   const pushLog = useCallback((line: string) => {
     setLog((prev) => [...prev.slice(-80), line]);
@@ -167,9 +189,15 @@ export default function ObdDiagClient({
     const tick = async () => {
       while (!cancelled && sessionRef.current.phase === "vehicle") {
         try {
-          const activeFilter = pinnedRef.current.size > 0 ? pinnedRef.current : undefined;
-          const readings = await sessionRef.current.readLivePids(activeFilter);
+          const watch = observations.watchPid;
+          const activeFilter = pinnedRef.current.size === 0 ? undefined :
+            watch ? new Set([...pinnedRef.current, watch]) : pinnedRef.current;
+          activeSweeps.current++;
+          const readings = await sessionRef.current.readLivePids(activeFilter).finally(() => {
+            activeSweeps.current--;
+          });
           if (cancelled || sessionRef.current.phase !== "vehicle") return;
+          if (!isMitsuMode) observations.live(readings, document.visibilityState === "visible");
           const tiles: LiveTile[] = readings.map((r) => {
             if (r.value != null && Number.isFinite(r.value)) {
               const prev = minMaxRef.current.get(r.def.pid);
@@ -229,7 +257,7 @@ export default function ObdDiagClient({
     return () => {
       cancelled = true;
     };
-  }, [obdScroll, poll, phase, tab]);
+  }, [obdScroll, poll, phase, tab, observations, isMitsuMode]);
 
   const run = useCallback(
     async (label: string, fn: () => Promise<void>) => {
@@ -253,6 +281,13 @@ export default function ObdDiagClient({
 
   const connectOneStep = () =>
     run("Подключение vLinker и связь с ЭБУ", async () => {
+      observations.reset();
+      setPoll(false);
+      setIdentity(null);
+      setDtcChecked(false);
+      pendingLive.current = null;
+      minMaxRef.current.clear();
+      setPids([]);
       setEnvLines(formatObdEnvironmentLines(probeObdEnvironment()));
       const { name, elm } = await sessionRef.current.connectAdapter();
       setAdapterLabel(name);
@@ -288,29 +323,23 @@ export default function ObdDiagClient({
       pushLog(`0100: ${probe}`);
     });
 
-  const readDtcs = () =>
-    run("Чтение кодов OBD", async () => {
-      const list = await sessionRef.current.readObdDtcs();
-      setDtcKind("Сохранённые (Mode 03)");
+  const readCodes = (label: string, load: () => Promise<ObdDtc[]>) =>
+    run(label, async () => {
+      const generation = observations.generation;
+      observations.invalidateReport();
+      const list = await load();
+      if (generation !== observations.generation) return;
+      observations.report = {
+        at: Date.now(), scope: `OBD-II: ${label}.`,
+        faults: list.map(({ code, description }) => ({ code, description, block: "OBD-II" })),
+      };
+      setDtcKind(label);
       setDtcs(list);
       setDtcChecked(true);
     });
-
-  const readPending = () =>
-    run("Ожидающие коды", async () => {
-      const list = await sessionRef.current.readPendingDtcs();
-      setDtcKind("Ожидающие (Mode 07)");
-      setDtcs(list);
-      setDtcChecked(true);
-    });
-
-  const readPermanent = () =>
-    run("Постоянные коды", async () => {
-      const list = await sessionRef.current.readPermanentDtcs();
-      setDtcKind("Постоянные (Mode 0A)");
-      setDtcs(list);
-      setDtcChecked(true);
-    });
+  const readDtcs = () => readCodes("Сохранённые (Mode 03)", () => session.readObdDtcs());
+  const readPending = () => readCodes("Ожидающие (Mode 07)", () => session.readPendingDtcs());
+  const readPermanent = () => readCodes("Постоянные (Mode 0A)", () => session.readPermanentDtcs());
 
   const readReady = () =>
     run("Готовность мониторов", async () => {
@@ -331,6 +360,7 @@ export default function ObdDiagClient({
     run("Сброс кодов OBD", async () => {
       const confirmed = window.confirm("Сбросить коды ошибок двигателя (Mode 04) и мониторы готовности?");
       if (!confirmed) return;
+      observations.invalidateReport();
       await sessionRef.current.clearObdDtcs();
       setDtcs([]);
       setDtcChecked(true);
@@ -347,6 +377,8 @@ export default function ObdDiagClient({
   };
 
   const disconnect = () => {
+    observations.reset();
+    pendingLive.current = null;
     setPoll(false);
     setBigScreenOpen(false);
     setBusy(false);
@@ -397,7 +429,7 @@ export default function ObdDiagClient({
           phase={phase}
           adapterLabel={adapterLabel}
           elmVersion={elmVersion}
-          busy={busy}
+          busy={busy || reading}
           transportReady={transportReady}
           onConnectOneStep={connectOneStep}
           onConnectVehicle={connectVehicle}
@@ -434,8 +466,11 @@ export default function ObdDiagClient({
           <p className="mb-3 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">{error}</p>
         ) : null}
 
+        {!isMitsuMode && <VoicePanel {...panel} />}
+
         <div className="mb-3 flex min-w-0 flex-wrap rounded-xl border border-gray-200 bg-gray-50 p-1">
           <TabButton
+            disabled={reading}
             active={tab === "brand-diag"}
             onClick={() => {
               setPoll(false);
@@ -452,10 +487,11 @@ export default function ObdDiagClient({
               Mitsubishi ETACS
             </Link>
           ) : null}
-          <TabButton active={tab === "obd"} onClick={() => setTab("obd")}>
+          <TabButton disabled={reading} active={tab === "obd"} onClick={() => setTab("obd")}>
             OBD2 Live
           </TabButton>
           <TabButton
+            disabled={reading}
             active={tab === "can"}
             onClick={() => {
               setPoll(false);
@@ -467,21 +503,23 @@ export default function ObdDiagClient({
         </div>
 
         {(tab === "brand-diag" || (!isMitsuMode && tab === "mitsubishi")) ? (
-          <BrandDiagPanel
-            brand={isMitsuMode ? "mitsubishi" : "subaru"}
-            onBrandChange={() => {}}
-            mitsuView={mitsuDiagView}
-            onMitsuViewChange={setMitsuDiagView}
-            session={session}
-            phase={phase}
-            ready={phase !== "idle"}
-            busy={busy}
-            setBusy={setBusy}
-            setError={setError}
-            vinHint={identity?.vin}
-          />
+          <ObservationsContext.Provider value={isMitsuMode ? null : observations}>
+            <BrandDiagPanel
+              brand={isMitsuMode ? "mitsubishi" : "subaru"}
+              onBrandChange={() => {}}
+              mitsuView={mitsuDiagView}
+              onMitsuViewChange={setMitsuDiagView}
+              session={session}
+              phase={phase}
+              ready={phase !== "idle"}
+              busy={busy || reading}
+              setBusy={setBusy}
+              setError={setError}
+              vinHint={identity?.vin}
+            />
+          </ObservationsContext.Provider>
         ) : tab === "obd" ? (
-          <section className="flex flex-col gap-3">
+          <section className="flex flex-col gap-3" inert={reading}>
             <div className="flex rounded-xl border border-gray-200 bg-gray-50 p-1">
               <TabButton active={obdSubTab === "live"} onClick={() => setObdSubTab("live")}>
                 Параметры (Live)

@@ -26,6 +26,7 @@ import {
 import { useScreenWakeLock } from "@/lib/obd/use-screen-wake-lock";
 import { LiveBigScreenModal } from "../LiveBigScreenModal";
 import { LiveMetricCards, type LiveMetricCard } from "../LiveMetricCards";
+import { useObservations } from "./useDriverAssistant";
 import {
   SubaruFunctionPageView,
   type SelectedBlockFunction,
@@ -86,6 +87,7 @@ export function SubaruBlockDetailView({
   modelYear,
   vehicleContext,
 }: Props) {
+  const observations = useObservations();
   const ccu7d0Ok = Boolean(vehicleContext?.reportsByTx?.["7D0"]?.responded);
   const mfd7d5Ok = Boolean(vehicleContext?.reportsByTx?.["7D5"]?.responded);
   const profile = useMemo(
@@ -198,6 +200,7 @@ export function SubaruBlockDetailView({
       return;
     }
     if (!ready || busy || pickedSignals.length === 0) return;
+    const generation = observations?.generation;
     liveStopRef.current = false;
     setBusy(true);
     setLiveActive(true);
@@ -442,6 +445,11 @@ export function SubaruBlockDetailView({
             }
           }
 
+          if (!liveStopRef.current && observations && observations.generation === generation) {
+            for (const sig of group.signals) {
+              observations.monitor(system.abbr, sig, matchedDecodedById?.[sig.id]?.text ?? null);
+            }
+          }
           if (matchedDecodedById && matchedTarget) {
             resolvedTargetByReq.set(cleanReq, matchedTarget);
             for (const sig of group.signals) {
