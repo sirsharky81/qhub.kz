@@ -15,6 +15,7 @@ import {
   getSubaruBlockProfile,
   getSubaruBlockScanStatus,
   getSubaruCandidateCanTargets,
+  getSubaruScanTargets,
   isSubaruTxSafeToClear,
   pickSubaruSystemReport,
   sortSubaruScanReports,
@@ -202,6 +203,52 @@ describe("subaru-ssm4-modules", () => {
       },
     );
     expect(picked?.txHex).toBe("7A3");
+
+    // Confirmed UDS 0x19 clean read (no_dtc) wins over OBD Mode 03 (no_stored) or incomplete alternate address
+    const egiPicked = pickSubaruSystemReport(
+      { txHex: "7E0", abbr: "EGI" },
+      {
+        "7E0": {
+          txHex: "7E0",
+          rxHex: "7E8",
+          title: "EGI",
+          safetyCritical: false,
+          canSafeClear: true,
+          responded: true,
+          dtcReadStatus: "incomplete",
+          dtcReadService: 0x03,
+          systemName: null,
+          partNumber: null,
+          diagVersion: null,
+          dtcs: [],
+          rawStatus: "",
+        },
+        "7A2": {
+          txHex: "7A2",
+          rxHex: "7AA",
+          title: "EGI",
+          safetyCritical: false,
+          canSafeClear: true,
+          responded: true,
+          dtcReadStatus: "ok",
+          dtcReadService: 0x19,
+          systemName: null,
+          partNumber: null,
+          diagVersion: null,
+          dtcs: [],
+          rawStatus: "",
+        },
+      },
+    );
+    expect(egiPicked?.txHex).toBe("7A2");
+
+    // No target title/nameEn carries "вариант 1/2" suffixes
+    for (const t of getSubaruScanTargets({ vin: "4S4BTGUD1R3270223" })) {
+      expect(`${t.title} ${t.nameEn}`).not.toMatch(/вариант\s+\d/i);
+    }
+    for (const t of getSubaruScanTargets({})) {
+      expect(`${t.title} ${t.nameEn}`).not.toMatch(/вариант\s+\d/i);
+    }
   });
 
   it("isolates Data Monitor signals per SSM4 ECU block (TPMS 4 wheels on 753, zero TPMS on BIU 752, ISO-TP N_TA on 750)", () => {

@@ -1402,6 +1402,18 @@ export function getSubaruCandidateCanTargets(
   return prioritizeRespondingTargets(targets, context.reportsByTx);
 }
 
+const CANDIDATE_REPORT_RANK: Record<SubaruBlockScanStatus, number> = {
+  current: 0,
+  history: 1,
+  no_dtc: 2,
+  no_stored: 3,
+  incomplete: 4,
+  refused: 4,
+  unsupported: 4,
+  unscanned: 5,
+  not_detected: 6,
+};
+
 /**
  * Picks the most informative DTC scan report for a logical system across its
  * primary and alternate physical CAN IDs (respecting ISO-TP Extended `nTaHex` isolation).
@@ -1423,8 +1435,8 @@ export function pickSubaruSystemReport(
 
   return candidates.sort((a, b) => {
     const rankDiff =
-      STATUS_SORT_RANK[getSubaruBlockScanStatus(a)] -
-      STATUS_SORT_RANK[getSubaruBlockScanStatus(b)];
+      CANDIDATE_REPORT_RANK[getSubaruBlockScanStatus(a)] -
+      CANDIDATE_REPORT_RANK[getSubaruBlockScanStatus(b)];
     if (rankDiff !== 0) return rankDiff;
     return b.dtcs.length - a.dtcs.length;
   })[0];
@@ -1459,7 +1471,7 @@ export function getSubaruScanTargets(context: SubaruVehicleContext): SubaruScanT
     const pairs = db?.targets ?? getSubaruCandidateCanTargets(
       system.txHex, system.rxHex, system.nTaHex, context,
     );
-    for (const [index, { txHex, rxHex, nTaHex }] of pairs.entries()) {
+    for (const { txHex, rxHex, nTaHex } of pairs) {
       const key = subaruTargetReportKey(txHex, nTaHex);
       if (key === "750") continue;
       const existing = targets.get(key);
@@ -1476,10 +1488,9 @@ export function getSubaruScanTargets(context: SubaruVehicleContext): SubaruScanT
         }
         continue;
       }
-      const variant = pairs.length > 1 ? ` · вариант ${index + 1}` : "";
       targets.set(key, {
         key, tx: parseInt(txHex, 16), rx: parseInt(rxHex, 16), nTaHex,
-        title: system.nameRu + variant, abbr: system.abbr, nameEn: system.nameEn + variant,
+        title: system.nameRu, abbr: system.abbr, nameEn: system.nameEn,
         group: system.group, primarySystemId: system.id, systemIds: [system.id],
         safetyCritical: system.safetyCritical,
         canSafeClear: identified && system.canSafeClear && isSubaruTxSafeToClear(txHex, nTaHex),

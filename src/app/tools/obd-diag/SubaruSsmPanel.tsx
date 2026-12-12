@@ -408,7 +408,9 @@ function SubaruConnection({
       {mainTab === "faults" && (
         <SubaruAllFaultsView
           key={`${vin}:${selectedVehicleId}`}
+          systems={systems}
           targets={targets}
+          vehicleContext={vehicleContext}
           ready={ready}
           busy={busy}
           scanning={scanning}
@@ -417,7 +419,7 @@ function SubaruConnection({
           reportsByTx={reportsByTx}
           onScanAll={() => void scan(targets, true)}
           onStopScan={() => { stopScanRef.current = true; }}
-          onScanSingle={(target) => void scan([target])}
+          onScanTargets={(list) => void scan(list)}
           onClearSingle={(target) => void clear([target])}
           onClearAllSafe={() => void clear(targets)}
           onOpenBlock={openBlockFromFaults}

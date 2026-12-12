@@ -4,20 +4,26 @@ import { useMemo, useState } from "react";
 import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import type { ModuleDtcReport } from "@/lib/obd/obd-session";
+import type { Ssm4SystemEntry } from "@/lib/obd/subaru-ssm4-catalog";
 import {
   canClearSubaruReport,
   classifySubaruDtcStatus,
   getSubaruBlockScanStatus,
+  pickSubaruSystemReport,
   subaruReadError,
+  subaruTargetReportKey,
   type SubaruScanTarget,
   sortSubaruScanReports,
   type SubaruBlockScanStatus,
+  type SubaruVehicleContext,
 } from "@/lib/obd/subaru-ssm4-modules";
 
 export type SubaruFaultFilter = "all" | "faulted" | "clean" | "undetected" | "failed";
 
 interface Props {
+  systems: readonly Ssm4SystemEntry[];
   targets: SubaruScanTarget[];
+  vehicleContext?: SubaruVehicleContext;
   ready: boolean;
   busy: boolean;
   scanning: boolean;
@@ -26,7 +32,7 @@ interface Props {
   reportsByTx: Record<string, ModuleDtcReport>;
   onScanAll: () => void;
   onStopScan: () => void;
-  onScanSingle: (target: SubaruScanTarget) => void;
+  onScanTargets: (targets: SubaruScanTarget[]) => void;
   onClearSingle: (target: SubaruScanTarget) => void;
   onClearAllSafe: () => void;
   onOpenBlock: (systemId: string) => void;
@@ -65,7 +71,9 @@ const STATUS_BADGE: Record<
 };
 
 export function SubaruAllFaultsView({
+  systems,
   targets,
+  vehicleContext,
   ready,
   busy,
   scanning,
@@ -74,7 +82,7 @@ export function SubaruAllFaultsView({
   reportsByTx,
   onScanAll,
   onStopScan,
-  onScanSingle,
+  onScanTargets,
   onClearSingle,
   onClearAllSafe,
   onOpenBlock,
@@ -90,16 +98,27 @@ export function SubaruAllFaultsView({
   };
 
   const entries = useMemo(() => {
-    const raw = targets.map((target) => {
-      const report = reportsByTx[target.key];
-      return {
-        target,
+    const raw = systems.flatMap((system) => {
+      const systemTargets = targets.filter((t) => t.systemIds.includes(system.id));
+      if (systemTargets.length === 0) return [];
+      const report = pickSubaruSystemReport(system, reportsByTx, vehicleContext);
+      const clearTarget = report
+        ? targets.find(
+            (t) =>
+              t.primarySystemId === system.id &&
+              t.key === subaruTargetReportKey(report.txHex, report.nTaHex),
+          )
+        : undefined;
+      return [{
+        system,
+        systemTargets,
+        clearTarget,
         report,
         status: getSubaruBlockScanStatus(report),
-      };
+      }];
     });
     return sortSubaruScanReports(raw);
-  }, [reportsByTx, targets]);
+  }, [systems, targets, reportsByTx, vehicleContext]);
 
   const counts = useMemo(() => {
     let current = 0;
@@ -124,7 +143,7 @@ export function SubaruAllFaultsView({
       }
       if (item.report && item.report.dtcs.length > 0) {
         totalDtcs += item.report.dtcs.length;
-        if (canClearSubaruReport(item.report, item.target)) {
+        if (canClearSubaruReport(item.report, item.clearTarget)) {
           safeClearableFaulted++;
         }
       }
@@ -166,10 +185,10 @@ export function SubaruAllFaultsView({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-gray-900">
-              Все ошибки Subaru · адресов для опроса: {totalTargets}
+              Все ошибки Subaru · блоков управления: {entries.length}
             </h3>
             <p className="mt-0.5 text-[11px] leading-snug text-gray-500">
-              У блока может быть несколько вариантов адреса. Отсутствие ответа не означает, что блок не установлен.
+              Каждый блок показан один раз (рабочий CAN-адрес выбирается автоматически). Отсутствие ответа может означать, что блок не входит в комплектацию.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -324,7 +343,7 @@ export function SubaruAllFaultsView({
           </div>
           <p className="text-[11px] text-red-800">
             Только блоки с подтверждёнными DTC и разрешённой очисткой. Затем сервис повторно прочитает каждый блок.
-            {entries.some((e) => e.report?.dtcReadService === 0x03 && canClearSubaruReport(e.report, e.target)) &&
+            {entries.some((e) => e.report?.dtcReadService === 0x03 && canClearSubaruReport(e.report, e.clearTarget)) &&
               " Очистка OBD также сбросит готовность экологических мониторов."}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -352,15 +371,16 @@ export function SubaruAllFaultsView({
 
       {/* Sorted Module List */}
       <div className="space-y-2">
-        {visibleEntries.map(({ target, report, status }) => {
+        {visibleEntries.map(({ system, systemTargets, clearTarget, report, status }) => {
           const badge = STATUS_BADGE[status];
-          const safeToClear = canClearSubaruReport(report, target);
+          const safeToClear = canClearSubaruReport(report, clearTarget);
+          const canAnyTargetClear = systemTargets.some((t) => t.canSafeClear);
           const isNotDetected = status === "not_detected";
           const hasDtcs = (report?.dtcs.length ?? 0) > 0;
 
           return (
             <article
-              key={target.key}
+              key={system.id}
               className={`rounded-xl border p-3 transition ${
                 status === "current"
                   ? "border-red-300 bg-red-50/40"
@@ -382,13 +402,14 @@ export function SubaruAllFaultsView({
                       {badge.label}
                     </span>
                     <h4 className="text-sm font-semibold text-gray-900">
-                      {target.nameEn}{" "}
-                      <span className="font-mono text-xs text-gray-500">({target.abbr})</span>
+                      {system.nameEn}{" "}
+                      <span className="font-mono text-xs text-gray-500">({system.abbr})</span>
                     </h4>
                     <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
-                      {target.group}
+                      {system.group}
                     </span>
                   </div>
+                  <p className="mt-0.5 text-[11px] text-gray-500">{system.nameRu}</p>
                   <p className="mt-1 text-xs text-gray-600">
                     {status === "no_stored" ? "Проверены только сохранённые коды OBD, не все ошибки блока." :
                       subaruReadError(status) ?? (report
@@ -396,7 +417,7 @@ export function SubaruAllFaultsView({
                         ? report.dtcs.length === 0
                           ? "Ошибок не обнаружено (0 DTC)"
                           : `Обнаружено кодов неисправностей: ${report.dtcs.length}`
-                        : "Нет ответа по этому адресу"
+                        : "Нет ответа от блока"
                       : "Нажмите «Сканировать ошибки» для проверки блока")}
                     {report?.partNumber ? ` · Part: ${report.partNumber}` : ""}
                     {report?.systemName ? ` · ${report.systemName}` : ""}
@@ -408,21 +429,21 @@ export function SubaruAllFaultsView({
                   <button
                     type="button"
                     disabled={!ready || busy || scanning}
-                    onClick={() => { dismissConfirm(); onScanSingle(target); }}
+                    onClick={() => { dismissConfirm(); onScanTargets(systemTargets); }}
                     className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-50 disabled:opacity-40"
                   >
                     Считать
                   </button>
-                  {safeToClear ? (
+                  {safeToClear && clearTarget ? (
                       <button
                         type="button"
                         disabled={!ready || busy || scanning}
-                        onClick={() => { dismissConfirm(); setConfirmClearTx(target); }}
+                        onClick={() => { dismissConfirm(); setConfirmClearTx(clearTarget); }}
                         className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100 disabled:opacity-40"
                       >
                         Очистить DTC
                       </button>
-                  ) : hasDtcs || !target.canSafeClear ? (
+                  ) : hasDtcs || !canAnyTargetClear ? (
                     <span
                       title="Для очистки нужны выбранная модель и подтверждённые коды с однозначного адреса блока"
                       className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800"
@@ -432,7 +453,7 @@ export function SubaruAllFaultsView({
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => onOpenBlock(target.primarySystemId)}
+                    onClick={() => onOpenBlock(system.id)}
                     className="rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-gray-800"
                   >
                     Открыть блок →
@@ -454,7 +475,7 @@ export function SubaruAllFaultsView({
                           <span className="font-mono text-sm font-bold text-gray-900">
                             {dtc.code}
                           </span>
-                          <ManualDtcLink code={dtc.code} module={target.abbr} vin={vin} />
+                          <ManualDtcLink code={dtc.code} module={system.abbr} vin={vin} />
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                               sev === "current"
