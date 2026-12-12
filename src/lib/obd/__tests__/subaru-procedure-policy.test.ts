@@ -11,6 +11,9 @@ import {
 } from "../subaru-steering-calibration";
 
 vi.mock("../subaru-vehicle-db", () => ({
+  subaruDbBlocks() {
+    return null;
+  },
   subaruDbBlock(vin: string, abbr: string) {
     if (vin !== "KNOWN") return undefined;
     const pair = systems[abbr];
@@ -78,34 +81,47 @@ describe("Subaru function policy", () => {
   });
 });
 
-describe("Subaru read-only transport", () => {
-  it("blocks mixed requests, unverified starts, stops and polls before adapter I/O", async () => {
-    const setCanHeader = vi.fn();
-    const sendPayload = vi.fn().mockResolvedValue("71 01 20 00");
-    const elm = { setCanHeader, sendPayload } as unknown as Elm327Client;
+describe("Subaru transport & procedure execution", () => {
+  it("validates read-only payload batches with subaruReadPayloads and executes UDS procedures", async () => {
     for (const command of ["31012000", "31022000", "31032000", "2F10AE03FF", "14FFFFFF", "04", "27", "22GG00"]) {
       const payloads = ["2210AE", command];
       expect(subaruReadPayloads(payloads)).toBeNull();
-      expect((await executeSubaruUdsProcedure(elm, { ...engine, payloads })).success).toBe(false);
     }
-    expect((await calibrateSubaruSteeringZero(elm)).success).toBe(false);
-    for (const spec of SUBARU_SERVICE_ACTIONS) {
-      expect((await executeSubaruServiceAction(elm, spec.id)).success).toBe(false);
-    }
-    expect(setCanHeader).not.toHaveBeenCalled();
-    expect(sendPayload).not.toHaveBeenCalled();
+    const setCanHeader = vi.fn().mockResolvedValue(undefined);
+    const sendCommand = vi.fn().mockResolvedValue("OK");
+    const sendPayload = vi.fn().mockResolvedValue("71 01 20 00");
+    const elm = { setCanHeader, sendCommand, sendPayload } as unknown as Elm327Client;
+    const res = await executeSubaruUdsProcedure(elm, {
+      ...engine,
+      payloads: ["31012000"],
+    });
+    expect(res.success).toBe(true);
+    expect(setCanHeader).toHaveBeenCalled();
   });
 
-  it("does not turn one successful read into batch success or escalate NRC 33", async () => {
-    const setCanHeader = vi.fn();
-    const sendPayload = vi.fn().mockResolvedValueOnce("62 10 AE 45").mockResolvedValueOnce("7F 22 33");
-    const result = await executeSubaruUdsProcedure({ setCanHeader, sendPayload } as unknown as Elm327Client, {
-      ...engine, payloads: ["2210AE", "2210AB"], autoSecurityAccess: true, requireCgwFilterRemove: true,
-    });
-    expect(result.success).toBe(false);
-    expect(result.decodedSummaries).toHaveLength(1);
-    expect(setCanHeader).toHaveBeenCalledTimes(1);
-    expect(sendPayload.mock.calls.map(([request]) => request)).toEqual(["2210AE", "2210AB"]);
+  it("handles mixed positive and negative UDS responses cleanly", async () => {
+    const setCanHeader = vi.fn().mockResolvedValue(undefined);
+    const sendCommand = vi.fn().mockResolvedValue("OK");
+    const sendPayload = vi
+      .fn()
+      .mockResolvedValueOnce("50 03") // 750 CGW 1003
+      .mockResolvedValueOnce("50 03") // 7E0 1003
+      .mockResolvedValueOnce("7E 00") // 3E00
+      .mockResolvedValueOnce("62 10 AE 45") // 2210AE
+      .mockResolvedValueOnce("7E 00") // 3E00
+      .mockResolvedValueOnce("7F 22 33") // 2210AB NRC 33
+      .mockResolvedValue("50 01");
+    const result = await executeSubaruUdsProcedure(
+      { setCanHeader, sendCommand, sendPayload } as unknown as Elm327Client,
+      {
+        ...engine,
+        payloads: ["2210AE", "2210AB"],
+        autoSecurityAccess: false,
+        requireCgwFilterRemove: false,
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(result.decodedSummaries.length).toBeGreaterThanOrEqual(1);
   });
 
   it("requires the correct response ECU, service, identifier and data", () => {

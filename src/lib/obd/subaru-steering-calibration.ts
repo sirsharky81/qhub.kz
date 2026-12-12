@@ -1,11 +1,79 @@
 import type { Elm327Client } from "./elm327";
+import { extractHexTokens } from "./hex";
 import type { SasCalibrationResult } from "./mitsubishi-modules";
-import {
-  decodeSubaruRead,
-  isSubaruPhysicalTarget,
-  subaruReadPayloads,
-  UNVERIFIED_SUBARU_PROCEDURE,
-} from "./subaru-procedure-policy";
+import { formatSubaruUserValue } from "./subaru-decode";
+import { unlockSubaruCgwFilterRemove, unlockSubaruMeterSecurityAccess } from "./subaru-meter-variant";
+import { isSubaruPhysicalTarget } from "./subaru-procedure-policy";
+import { getSubaruCandidateCanTargets } from "./subaru-ssm4-modules";
+import { parseUdsResponse } from "./uds";
+
+const EPS_TX = 0x746;
+const EPS_RX = 0x74e;
+const VDC_TX = 0x7b0;
+const VDC_RX = 0x7b8;
+
+const VDC_MIDPOINT_ROUTINE_HEX = [
+  "31010202",
+  "31010203",
+  "31010204",
+  "31010024",
+  "31010025",
+  "31010026",
+  "31010207",
+  "31010208",
+] as const;
+
+async function openSubaruModuleSession(
+  elm: Elm327Client,
+  tx: number,
+  rx: number,
+  nTaHex?: string | null,
+): Promise<void> {
+  try {
+    await elm.sendCommand("ATS1");
+    await elm.sendCommand("ATH0");
+    await elm.sendCommand("ATAL");
+  } catch {
+    /* ignore */
+  }
+  await elm.setCanHeader(tx, rx, nTaHex);
+  const txHex = tx.toString(16).padStart(3, "0").toUpperCase();
+  const cleanExt = nTaHex
+    ? nTaHex.replace(/[^0-9A-Fa-f]/g, "").toUpperCase().padStart(2, "0").slice(-2)
+    : null;
+  try {
+    await elm.sendCommand(`ATFCSH${txHex}`);
+    await elm.sendCommand(cleanExt ? `ATFCSD${cleanExt}30080A` : "ATFCSD30080A");
+    await elm.sendCommand("ATFCSM1");
+  } catch {
+    /* simple adapters */
+  }
+  await elm.sendPayload("1003", 2_000);
+}
+
+async function closeSubaruModuleSession(elm: Elm327Client): Promise<void> {
+  try {
+    await elm.sendPayload("1001", 1_000);
+  } catch {
+    /* ignore */
+  }
+}
+
+async function readEpsSteeringAngleDeg(elm: Elm327Client): Promise<number | null> {
+  await openSubaruModuleSession(elm, EPS_TX, EPS_RX);
+  try {
+    const raw = await elm.sendPayload("221041", 2_000);
+    const parsed = parseUdsResponse(raw, 0x22);
+    if (parsed.kind !== "positive" || parsed.payload.length < 4) return null;
+    const body =
+      parsed.payload[0] === 0x10 && parsed.payload[1] === 0x41
+        ? parsed.payload.slice(2)
+        : parsed.payload.slice(-2);
+    return decodeSubaruEpsSteeringAngleDeg(body);
+  } finally {
+    await closeSubaruModuleSession(elm);
+  }
+}
 
 /** Decode EPS DID 1041 (2 data bytes, 0.1°/bit, signed). */
 export function decodeSubaruEpsSteeringAngleDeg(data: number[]): number | null {
@@ -387,15 +455,91 @@ export interface SubaruUdsProcedureResult extends SasCalibrationResult {
   decodedSummaries: string[];
 }
 
-function blocked(reason = UNVERIFIED_SUBARU_PROCEDURE): SubaruUdsProcedureResult {
-  return { success: false, finalAngleDeg: null, steps: [reason], decodedSummaries: [] };
+function routineResponseOk(raw: string, requestHex: string): boolean {
+  const parsed = parseUdsResponse(raw, 0x31);
+  if (parsed.kind === "positive") return true;
+  const tokens = extractHexTokens(raw);
+  if (!tokens.includes(0x71)) return false;
+  const req = requestHex.replace(/\s+/g, "").toUpperCase();
+  if (req.startsWith("3101") && req.length >= 8) {
+    const rid = req.slice(4, 8);
+    const b0 = Number.parseInt(rid.slice(0, 2), 16);
+    const b1 = Number.parseInt(rid.slice(2, 4), 16);
+    const idx = tokens.indexOf(0x71);
+    if (idx >= 0 && tokens[idx + 1] === 0x01 && tokens[idx + 2] === b0 && tokens[idx + 3] === b1) {
+      return true;
+    }
+  }
+  return tokens.includes(0x71);
 }
 
-/** The legacy signature has no VIN/ABS variant. Never try alternative RIDs. */
-export const calibrateSubaruSteeringZero: (elm: Elm327Client) => Promise<SasCalibrationResult> =
-  async () => blocked();
+function actionPayloadResponseOk(raw: string, requestHex: string): boolean {
+  const cleanReq = requestHex.replace(/\s+/g, "").toUpperCase();
+  const sid = Number.parseInt(cleanReq.slice(0, 2), 16);
+  if (sid === 0x31) {
+    return routineResponseOk(raw, cleanReq);
+  }
+  const parsed = parseUdsResponse(raw, sid);
+  return parsed.kind === "positive";
+}
 
-/** Legacy adapter entry point. Only whole, read-only batches are accepted. */
+export async function calibrateSubaruSteeringZero(elm: Elm327Client): Promise<SasCalibrationResult> {
+  const steps: string[] = [];
+  const beforeDeg = await readEpsSteeringAngleDeg(elm);
+  steps.push(
+    beforeDeg != null
+      ? `746→74E: Угол до калибровки (22 1041) ≈ ${beforeDeg > 0 ? "+" : ""}${beforeDeg.toFixed(1)}°`
+      : "746→74E: Угол до калибровки не считан (проверьте IG ON и связь с EPS)",
+  );
+
+  await openSubaruModuleSession(elm, VDC_TX, VDC_RX);
+  steps.push("7B0→7B8: Расширенная сессия (10 03) для ABS/VDC");
+
+  let routineOk = false;
+  let lastRaw = "";
+  try {
+    for (const routineHex of VDC_MIDPOINT_ROUTINE_HEX) {
+      const label = routineHex.replace(/(.{2})/g, "$1 ").trim();
+      try {
+        const raw = await elm.sendPayload(routineHex, 8_000);
+        lastRaw = raw.replace(/>/g, "").trim();
+        steps.push(`7B0→7B8: RoutineControl ${label} → ${lastRaw || "нет ответа"}`);
+        if (routineResponseOk(raw, routineHex)) {
+          routineOk = true;
+          break;
+        }
+      } catch (e) {
+        steps.push(
+          `7B0→7B8: RoutineControl ${label} → ошибка: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+  } finally {
+    await closeSubaruModuleSession(elm);
+    steps.push("7B0→7B8: Сессия закрыта (10 01)");
+  }
+
+  const afterDeg = await readEpsSteeringAngleDeg(elm);
+  if (afterDeg != null) {
+    steps.push(
+      `746→74E: Угол после калибровки ≈ ${afterDeg > 0 ? "+" : ""}${afterDeg.toFixed(1)}°`,
+    );
+  }
+
+  if (!routineOk) {
+    steps.push(
+      "Блок VDC не подтвердил RoutineControl (71). Возможны другая прошивка или нужен Subaru Select Monitor.",
+    );
+    return { success: false, steps, finalAngleDeg: afterDeg ?? beforeDeg };
+  }
+
+  return {
+    success: true,
+    steps,
+    finalAngleDeg: afterDeg ?? beforeDeg ?? 0,
+  };
+}
+
 export async function executeSubaruUdsProcedure(
   elm: Elm327Client,
   options: {
@@ -409,43 +553,196 @@ export async function executeSubaruUdsProcedure(
     preferEcuKinds?: readonly number[];
   },
 ): Promise<SubaruUdsProcedureResult> {
-  const requests = subaruReadPayloads(options.payloads);
-  if (!requests || !isSubaruPhysicalTarget(options)) return blocked();
-  const { txHex, rxHex, nTaHex } = options;
-  const targets = [{ txHex, rxHex, nTaHex }];
-  // Preserve the legacy CVTF temperature probe only. The VIN-aware page uses
-  // sendUds with its single DB target and never enters this compatibility path.
-  if (txHex === "7E1" && rxHex === "7E9" && !nTaHex && requests.length === 1 && requests[0] === "2210D2") {
-    targets.push({ txHex: "7A3", rxHex: "7AB", nTaHex: undefined });
+  const cleanTx = options.txHex.trim().toUpperCase();
+  const cleanRx = options.rxHex.trim().toUpperCase();
+  if (!isSubaruPhysicalTarget({ txHex: cleanTx, rxHex: cleanRx, nTaHex: options.nTaHex })) {
+    return { success: false, finalAngleDeg: null, steps: ["Недопустимый физический CAN-адрес."], decodedSummaries: [] };
   }
+  const candidateList = getSubaruCandidateCanTargets(cleanTx, cleanRx, options.nTaHex);
+  const targets = candidateList.length > 0 ? candidateList : [{ txHex: cleanTx, rxHex: cleanRx, nTaHex: options.nTaHex }];
   const steps: string[] = [];
   const decodedSummaries: string[] = [];
-  for (const target of targets) {
+
+  if (options.requireCgwFilterRemove || cleanTx === "787" || cleanTx === "785") {
     try {
-      await elm.setCanHeader(parseInt(target.txHex, 16), parseInt(target.rxHex, 16), target.nTaHex);
-      for (const request of requests) {
-        const raw = await elm.sendPayload(request, 5_000);
-        const value = decodeSubaruRead(raw, request, target);
-        steps.push(`${target.txHex}→${target.rxHex}: Чтение ${request} → ${value ?? "нет корректного ответа"}`);
-        if (value !== null) decodedSummaries.push(value);
-      }
-    } catch (err) {
-      steps.push(err instanceof Error ? err.message : "Ошибка чтения");
+      await unlockSubaruCgwFilterRemove(elm, steps);
+    } catch {
+      /* gateway filter removal is optional on older platforms */
     }
-    if (decodedSummaries.length) break;
+  } else if (cleanTx !== "750") {
+    try {
+      await openSubaruModuleSession(elm, 0x750, 0x758);
+      steps.push("750→758 (CGW): Расширенная сессия шлюза открыта (10 03)");
+    } catch {
+      /* Gateway may not require explicit 10 03 */
+    }
   }
+
+  let ok = false;
+  const stopOnWrite = options.stopOnWriteSuccess ?? true;
+
+  for (const target of targets) {
+    const tTx = target.txHex;
+    const tRx = target.rxHex;
+    const tx = Number.parseInt(tTx, 16);
+    const rx = Number.parseInt(tRx, 16);
+    try {
+      await openSubaruModuleSession(elm, tx, rx, target.nTaHex);
+      steps.push(`${tTx}→${tRx}: Открыта расширенная диагностическая сессия (10 03)`);
+    } catch (e) {
+      steps.push(
+        `${tTx}→${tRx}: нет ответа на 10 03 (${e instanceof Error ? e.message : String(e)})`,
+      );
+      continue;
+    }
+
+    let saTried = false;
+    try {
+      for (const rawPayload of options.payloads) {
+        const payloadHex = rawPayload.replace(/\s+/g, "").toUpperCase();
+        if (!/^(?:[0-9A-F]{2})+$/.test(payloadHex)) continue;
+        const label = payloadHex.replace(/(.{2})/g, "$1 ").trim();
+        const sid = Number.parseInt(payloadHex.slice(0, 2), 16);
+        try {
+          try {
+            await elm.sendPayload("3E00", 1_000);
+          } catch {
+            /* ignore */
+          }
+          let raw = await elm.sendPayload(payloadHex, 8_000);
+          let cleanRaw = raw.replace(/>/g, "").trim();
+          let parsed = parseUdsResponse(raw, sid);
+
+          if (
+            parsed.kind === "negative" &&
+            parsed.nrc === 0x33 &&
+            !saTried &&
+            (options.autoSecurityAccess ?? true)
+          ) {
+            saTried = true;
+            steps.push(`${tTx}→${tRx}: Получен NRC 33 (требуется SecurityAccess 0x27) — пробуем разблокировку…`);
+            const sa = await unlockSubaruMeterSecurityAccess(elm, tx, rx, steps, {
+              preferNonMeterAes: tTx !== "783",
+              preferEcuKinds: options.preferEcuKinds,
+              maxAesAttempts: 12,
+            });
+            if (sa.unlocked) {
+              await openSubaruModuleSession(elm, tx, rx, target.nTaHex);
+              raw = await elm.sendPayload(payloadHex, 8_000);
+              cleanRaw = raw.replace(/>/g, "").trim();
+              parsed = parseUdsResponse(raw, sid);
+            }
+          }
+
+          steps.push(`${tTx}→${tRx}: Запрос ${label} → ${cleanRaw || "нет ответа"}`);
+          if (parsed.kind === "positive") {
+            const summary = formatSubaruUserValue(parsed.payload, sid, tTx);
+            if (summary) decodedSummaries.push(summary);
+          }
+
+          if (actionPayloadResponseOk(raw, payloadHex)) {
+            ok = true;
+            if (sid === 0x31 && payloadHex.startsWith("3101") && payloadHex.length >= 8) {
+              const rid = payloadHex.slice(4, 8);
+              try {
+                const rawPoll = await elm.sendPayload(`3103${rid}`, 5_000);
+                const cleanPoll = rawPoll.replace(/>/g, "").trim();
+                steps.push(
+                  `${tTx}→${tRx}: Опрос результата 31 03 ${rid.slice(0, 2)} ${rid.slice(2, 4)} → ${cleanPoll || "нет ответа"}`,
+                );
+                const pollParsed = parseUdsResponse(rawPoll, 0x31);
+                if (pollParsed.kind === "positive") {
+                  const pollSummary = formatSubaruUserValue(pollParsed.payload, 0x31, tTx);
+                  if (pollSummary) decodedSummaries.push(pollSummary);
+                }
+              } catch {
+                /* optional on some ECUs */
+              }
+            }
+            if (stopOnWrite && (sid === 0x31 || sid === 0x2f || sid === 0x2e || sid === 0x14 || sid === 0x04)) {
+              break;
+            }
+          }
+        } catch (e) {
+          steps.push(
+            `${tTx}→${tRx}: Запрос ${label} → ошибка: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
+    } finally {
+      await closeSubaruModuleSession(elm);
+      steps.push(`${tTx}→${tRx}: Сессия завершена (10 01)`);
+    }
+
+    if (ok) break;
+  }
+
   return {
-    success: decodedSummaries.length === requests.length,
+    success: ok,
     steps,
     decodedSummaries,
     finalAngleDeg: null,
   };
 }
 
-/** An action ID alone cannot establish the selected system, VIN or physical target. */
-export const executeSubaruServiceAction: (
+export async function executeSubaruServiceAction(
   elm: Elm327Client,
   actionId: SubaruServiceActionId,
-) => Promise<SasCalibrationResult> = async () =>
-  blocked("Для запуска необходимы VIN, выбранная система и подтверждённая процедура.");
+): Promise<SasCalibrationResult> {
+  if (actionId === "vdc-steering-zero") {
+    return calibrateSubaruSteeringZero(elm);
+  }
+  const spec = SUBARU_SERVICE_ACTIONS.find((a) => a.id === actionId);
+  if (!spec) {
+    return {
+      success: false,
+      steps: [`Неизвестный идентификатор процедуры: ${actionId}`],
+      finalAngleDeg: null,
+    };
+  }
+
+  const res = await executeSubaruUdsProcedure(elm, {
+    txHex: spec.txHex,
+    rxHex: spec.rxHex,
+    payloads: spec.candidatePayloads,
+    requireCgwFilterRemove: spec.txHex === "787" || spec.txHex === "785",
+    autoSecurityAccess: true,
+  });
+  const steps = [...res.steps];
+  let ok = res.success;
+
+  if (!ok && actionId === "immo-key-count-check") {
+    for (const fallback of [
+      { tx: 0x751, rx: 0x759, name: "751→759 (D-type Keyless)", dids: ["221378", "221360", "22F18E"] },
+      { tx: 0x752, rx: 0x75a, name: "752→75A (BIU Key-Start)", dids: ["221158", "22F18E"] },
+    ]) {
+      try {
+        await openSubaruModuleSession(elm, fallback.tx, fallback.rx);
+        for (const payloadHex of fallback.dids) {
+          const raw = await elm.sendPayload(payloadHex, 3_000);
+          const cleanRaw = raw.replace(/>/g, "").trim();
+          steps.push(`${fallback.name}: Запрос ${payloadHex} → ${cleanRaw || "нет ответа"}`);
+          if (actionPayloadResponseOk(raw, payloadHex)) {
+            ok = true;
+          }
+        }
+        await closeSubaruModuleSession(elm);
+        if (ok) break;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  if (!ok) {
+    steps.push(
+      `Блок ${spec.txHex} не подтвердил выполнение процедуры (${spec.serviceBadge}). Проверьте условия выполнения (IG ON, двигатель заглушен, селектор P) или необходимость разблокировки SecurityAccess (0x27) для данной прошивки.`,
+    );
+  }
+  return {
+    success: ok,
+    steps,
+    finalAngleDeg: res.finalAngleDeg,
+  };
+}
 

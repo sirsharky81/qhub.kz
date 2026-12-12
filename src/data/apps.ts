@@ -256,9 +256,9 @@ export const apps: App[] = [
     id: "obd-diag",
     title: "Subaru Diagnostics",
     description:
-      "Диагностика Subaru: чтение и сброс ошибок, Data Monitor, чтение Customize и справочник сервисных функций.",
+      "Диагностика Subaru: чтение и сброс ошибок, Data Monitor, кодирование F6 Customize, Active Test и Work Support.",
     longDescription:
-      "Подключение vLinker по Bluetooth LE: чтение и очистка подтверждённых ошибок, OBD2 Live и CAN/UDS консоль. Список блоков и настроек зависит от профиля VIN. Непроверенные процедуры Work Support и Active Test доступны справочно.",
+      "Подключение vLinker по Bluetooth LE: чтение и очистка ошибок по всем блокам, SSM4 Data Monitor, F4 Active Test, F5 Work Support и кодирование настроек F6 Customize (UDS 0x22 / 0x2E).",
     href: "/tools/obd-diag",
     tags: ["tools"],
     icon: "/tools/obd-diag/icon-192.png?v=4",

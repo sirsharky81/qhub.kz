@@ -7,7 +7,7 @@ const dir = process.argv[2];
 if (!dir) throw new Error("Usage: node scripts/gen-subaru-procedures.mjs <XML-Databases/NA/DB>");
 const parser = new XMLParser({
   ignoreAttributes: false, attributeNamePrefix: "@", parseTagValue: false,
-  isArray: (name) => ["Vehicle", "System", "Ecu", "Did", "Utility", "CData"].includes(name),
+  isArray: (name) => ["Vehicle", "System", "Ecu", "Did", "Utility", "Pattern", "CData"].includes(name),
 });
 const xml = (file) => parser.parse(readFileSync(join(dir, file), "utf8"));
 function dictionary(language) {
@@ -57,12 +57,43 @@ for (const file of [...files].sort()) {
       return;
     }
     const label = (dict) => path.map((key) => dict.get(key) || en.get(key) || ru.get(key)).join(" · ");
-    items.set(label(en), label(ru));
+    if (isAct) {
+      const did = (row["@DidNo"] || "").replace(/^\$/, "").toUpperCase();
+      const state = (row["@StateNo"] || "").replace(/^\$/, "").toUpperCase();
+      const pats = (row.Pattern ?? []).map((p) => ({
+        val: (p["@Value"] || "").replace(/^\$/, "").toUpperCase().padStart(2, "0"),
+        en: en.get(p["@Str"]) || "",
+      }));
+      const offPat =
+        pats.find((p) => /^(off|stop|normal|close|unlock|release|disable|0%|0 deg|0\b)/i.test(p.en)) ??
+        pats.find((p) => p.val === "00") ??
+        pats[0];
+      const onPat =
+        pats.find((p) => p !== offPat && p.val !== "00") ??
+        pats.find((p) => p !== offPat) ??
+        pats[pats.length - 1];
+      let onHex = "";
+      let offHex = "";
+      if (/^[0-9A-F]{4}$/.test(did)) {
+        if (row["@StartActiveTest"] === "1") {
+          onHex = `2F${did}03${onPat?.val || "01"}`;
+          offHex = row["@ReturnControlToECU"] === "1" ? `2F${did}00` : `2F${did}03${offPat?.val || "00"}`;
+        } else {
+          onHex = `3101${did}${onPat?.val || "01"}`;
+          offHex = row["@StopRoutine"] === "1" ? `3102${did}` : `3101${did}${offPat?.val || "00"}`;
+        }
+      }
+      items.set(label(en), [label(ru), onHex, offHex, /^[0-9A-F]{4}$/.test(state) ? state : ""]);
+    } else {
+      items.set(label(en), [label(ru)]);
+    }
   }
   const doc = xml(file);
   const rows = isAct ? doc.ActiveTestTable.Did : doc.UtilityTable.Utility;
   for (const row of rows ?? []) add(row);
-  if (items.size) catalog[isAct ? "act" : "utl"][prefix] = [...items];
+  if (items.size) {
+    catalog[isAct ? "act" : "utl"][prefix] = [...items].map(([k, v]) => [k, ...v]);
+  }
 }
 if (!catalog.act[12471] || !catalog.utl[12405]) throw new Error("Missing expected SSM4 procedures");
 writeFileSync(new URL("../src/lib/obd/subaru-procedures.generated.json", import.meta.url), JSON.stringify(catalog) + "\n");

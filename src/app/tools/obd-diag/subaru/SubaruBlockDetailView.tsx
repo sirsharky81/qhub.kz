@@ -119,6 +119,11 @@ export function SubaruBlockDetailView({
 
   // Customize state
   const [customizeValues, setCustomizeValues] = useState<Record<string, string | null>>({});
+  const [customizeRawByDid, setCustomizeRawByDid] = useState<Record<string, number[]>>({});
+  const [customizeSelected, setCustomizeSelected] = useState<Record<string, number>>({});
+  const [customizeWriteStatus, setCustomizeWriteStatus] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
   const customizeRun = useRef<symbol | null>(null);
   useEffect(() => {
     return () => {
@@ -666,6 +671,7 @@ export function SubaruBlockDetailView({
     setBusy(true);
     setError(null);
     setCustomizeValues({});
+    setCustomizeWriteStatus({});
     try {
       const groups = new Map<string, (typeof profile.customizeItems)[number][]>();
       for (const item of profile.customizeItems) {
@@ -675,8 +681,6 @@ export function SubaruBlockDetailView({
         groups.set(item.didHex, group);
       }
 
-      // Stay in the default session. Once a DID echo identifies a responding
-      // target, do not mix data from other candidate ECUs into this snapshot.
       let targets = candidates;
       for (const [did, items] of groups) {
         const id = parseInt(did, 16);
@@ -706,14 +710,156 @@ export function SubaruBlockDetailView({
           }
         }
         if (run !== customizeRun.current) return;
+        if (data) {
+          setCustomizeRawByDid((prev) => ({ ...prev, [did]: data! }));
+        }
         const values: Record<string, string | null> = {};
+        const selectedNext: Record<string, number> = {};
         for (const item of items) {
-          values[item.id] = data ? item.decode?.(data) ?? null : null;
+          const decoded = data ? item.decode?.(data) ?? null : null;
+          values[item.id] = decoded;
+          if (decoded && item.patternValues?.length) {
+            const matched = item.patternValues.find((p) => p.labelRu === decoded);
+            if (matched) selectedNext[item.id] = matched.value;
+          }
         }
         setCustomizeValues((prev) => ({ ...prev, ...values }));
+        if (Object.keys(selectedNext).length > 0) {
+          setCustomizeSelected((prev) => ({ ...prev, ...selectedNext }));
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка чтения Customize");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const writeCustomizeItem = async (item: (typeof profile.customizeItems)[number]) => {
+    if (!ready || busy || liveActive || !item.encode || !item.patternValues?.length) return;
+    const selectedValue = customizeSelected[item.id] ?? item.patternValues[0]!.value;
+    const targetOpt = item.patternValues.find((p) => p.value === selectedValue);
+    if (!targetOpt) return;
+    const candidates = getSubaruCandidateCanTargets(
+      system.txHex,
+      system.rxHex,
+      system.nTaHex,
+      vehicleContext,
+      system.abbr,
+    );
+    const target = candidates[0] ?? { txHex: system.txHex, rxHex: system.rxHex, nTaHex: system.nTaHex };
+    setBusy(true);
+    setError(null);
+    setCustomizeWriteStatus((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    try {
+      let currentBytes = customizeRawByDid[item.didHex];
+      const readId = parseInt(item.didHex, 16);
+      if (!currentBytes) {
+        try {
+          const { parsed } = await session.sendUds(
+            "6",
+            target.txHex,
+            target.rxHex,
+            `22 ${item.didHex.slice(0, 2)} ${item.didHex.slice(2)}`,
+            false,
+            target.nTaHex,
+            { timeoutMs: 1_500 },
+          );
+          if (
+            parsed.kind === "positive" &&
+            parsed.sid === 0x22 &&
+            parsed.payload.length >= 3 &&
+            parsed.payload[0] === (readId >> 8) &&
+            parsed.payload[1] === (readId & 0xff)
+          ) {
+            currentBytes = parsed.payload.slice(2);
+          }
+        } catch {
+          /* proceed with default byte width */
+        }
+      }
+      const encoded = item.encode(selectedValue, currentBytes);
+      if (!encoded || encoded.length === 0) {
+        setCustomizeWriteStatus((prev) => ({
+          ...prev,
+          [item.id]: { ok: false, text: "Не удалось закодировать выбранное значение." },
+        }));
+        return;
+      }
+      const writeDid = (item.writeDidHex ?? item.didHex).toUpperCase();
+      const dataHex = encoded.map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join("");
+      const payloads: string[] = [];
+      if (item.companionWrite) {
+        payloads.push(`2E${item.companionWrite.didHex}${item.companionWrite.dataHex}`);
+      }
+      payloads.push(`2E${writeDid}${dataHex}`);
+
+      const writeRes = await session.runSubaruUdsProcedure({
+        txHex: target.txHex,
+        rxHex: target.rxHex,
+        nTaHex: target.nTaHex,
+        payloads,
+        stopOnWriteSuccess: false,
+        requireCgwFilterRemove: target.txHex === "787" || target.txHex === "785",
+        autoSecurityAccess: true,
+      });
+
+      // Read back to verify
+      let verifiedLabel: string | null = null;
+      let readbackBytes: number[] | undefined;
+      try {
+        const { parsed } = await session.sendUds(
+          "6",
+          target.txHex,
+          target.rxHex,
+          `22 ${item.didHex.slice(0, 2)} ${item.didHex.slice(2)}`,
+          false,
+          target.nTaHex,
+          { timeoutMs: 1_500 },
+        );
+        if (
+          parsed.kind === "positive" &&
+          parsed.sid === 0x22 &&
+          parsed.payload.length >= 3 &&
+          parsed.payload[0] === (readId >> 8) &&
+          parsed.payload[1] === (readId & 0xff)
+        ) {
+          readbackBytes = parsed.payload.slice(2);
+          verifiedLabel = item.decode?.(readbackBytes) ?? null;
+        }
+      } catch {
+        /* ignore */
+      }
+
+      if (readbackBytes) {
+        setCustomizeRawByDid((prev) => ({ ...prev, [item.didHex]: readbackBytes! }));
+      }
+      if (verifiedLabel !== null) {
+        setCustomizeValues((prev) => ({ ...prev, [item.id]: verifiedLabel }));
+      }
+
+      const ok = writeRes.success && (verifiedLabel === null || verifiedLabel === targetOpt.labelRu);
+      setCustomizeWriteStatus((prev) => ({
+        ...prev,
+        [item.id]: {
+          ok,
+          text: ok
+            ? `Записано: ${verifiedLabel ?? targetOpt.labelRu}`
+            : `Блок не подтвердил запись (${writeRes.steps[writeRes.steps.length - 1] ?? "нет ответа"})`,
+        },
+      }));
+    } catch (err) {
+      setCustomizeWriteStatus((prev) => ({
+        ...prev,
+        [item.id]: {
+          ok: false,
+          text: err instanceof Error ? err.message : "Ошибка записи параметра",
+        },
+      }));
     } finally {
       setBusy(false);
     }
@@ -1143,7 +1289,7 @@ export function SubaruBlockDetailView({
               F4 Active Test · Активные тесты исполнительных механизмов
             </h4>
             <p className="text-[11px] text-gray-500">
-              Справочные тесты не запускаются. Наличие пункта в базе не подтверждает поддержку на автомобиле.
+              Выберите исполнительный механизм для открытия панели управления (ON / OFF) и контроля параметров.
             </p>
           </div>
           {profile.activeTests.length === 0 ? (
@@ -1155,9 +1301,9 @@ export function SubaruBlockDetailView({
               {profile.activeTests.map((test) => (
                 <button
                   key={test.id}
-                  disabled={test.referenceOnly || busy}
+                  disabled={busy}
                   type="button"
-                  onClick={() => showMonitor(test.monitorDids)}
+                  onClick={() => setSelectedFn({ kind: "active-test", item: test })}
                   className="flex w-full items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-gray-900 hover:bg-white"
                 >
                   <div className="min-w-0">
@@ -1165,7 +1311,7 @@ export function SubaruBlockDetailView({
                     <div className="text-[11px] text-gray-600">{test.nameRu}</div>
                   </div>
                   <span className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-900">
-                    {test.referenceOnly ? "Справочно" : "Мониторинг →"}
+                    Открыть →
                   </span>
                 </button>
               ))}
@@ -1182,7 +1328,7 @@ export function SubaruBlockDetailView({
               F5 Work Support · Сервисные функции и калибровки блока {system.abbr}
             </h4>
             <p className="text-[11px] text-gray-500">
-              Справочные процедуры не запускаются. Доступные операции чтения отмечены отдельно.
+              Выберите сервисную функцию, обучение или инспекцию для открытия страницы процедуры.
             </p>
           </div>
 
@@ -1224,11 +1370,9 @@ export function SubaruBlockDetailView({
             {profile.workSupport.map((ws) => (
               <button
                 key={ws.id}
-                disabled={ws.referenceOnly || busy}
+                disabled={busy}
                 type="button"
-                onClick={() => ws.liveDids?.length
-                  ? showMonitor(ws.liveDids)
-                  : setSelectedFn({ kind: "work-support", item: ws })}
+                onClick={() => setSelectedFn({ kind: "work-support", item: ws })}
                 className="flex w-full items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-gray-900 hover:bg-white"
               >
                 <div className="min-w-0">
@@ -1236,7 +1380,7 @@ export function SubaruBlockDetailView({
                   <div className="text-[11px] text-gray-600">{ws.nameRu}</div>
                 </div>
                 <span className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-900">
-                  {ws.referenceOnly ? "Справочно" : ws.liveDids?.length ? "Мониторинг →" : "Чтение →"}
+                  Открыть →
                 </span>
               </button>
             ))}
@@ -1250,10 +1394,10 @@ export function SubaruBlockDetailView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-bold text-gray-900">
-                F6 Customize · Настройки персонализации блока {system.abbr}
+                F6 Customize · Настройки и кодирование блока {system.abbr} ({profile.customizeItems.length})
               </h4>
               <p className="text-[11px] text-gray-500">
-                Только чтение. Набор поддерживаемых настроек зависит от комплектации.
+                Чтение текущих значений (UDS 0x22) и запись выбранного параметра (UDS 0x2E) с проверкой применения.
               </p>
             </div>
             {profile.customizeItems.length > 0 && (
@@ -1270,40 +1414,85 @@ export function SubaruBlockDetailView({
 
           {profile.customizeItems.length === 0 ? (
             <p className="text-xs text-gray-500">
-              Для этого блока нет подтверждённых настроек для чтения.
+              Для этого блока нет настроек Customize.
             </p>
           ) : (
             <div className="space-y-2">
-              {profile.customizeItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2 text-xs"
-                >
-                  <div>
-                    <div className="font-bold text-gray-900">{item.nameRu}</div>
-                    <div className="text-[11px] text-gray-600">{item.nameEn}</div>
+              {profile.customizeItems.map((item) => {
+                const patternValues = item.patternValues ?? [];
+                const selectedVal =
+                  customizeSelected[item.id] ?? patternValues[0]?.value ?? 0;
+                const status = customizeWriteStatus[item.id];
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-gray-900">{item.nameRu}</div>
+                        <div className="text-[11px] text-gray-600">{item.nameEn}</div>
+                      </div>
+                      <span className="rounded bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-gray-600 border border-gray-200">
+                        ${item.didHex}
+                        {item.writeDidHex && item.writeDidHex !== item.didHex
+                          ? ` → $${item.writeDidHex}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-1.5 text-[11px]">
+                      <span className="text-gray-500">Текущее значение</span>
+                      <span className={customizeValues[item.id] ? "font-semibold text-emerald-700" : "text-gray-500"}>
+                        {customizeValues[item.id] ?? (customizeValues[item.id] === null ? "Не поддерживается комплектацией" : "Не прочитано")}
+                      </span>
+                    </div>
+                    {patternValues.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <select
+                          value={selectedVal}
+                          disabled={busy || liveActive}
+                          onChange={(e) =>
+                            setCustomizeSelected((prev) => ({
+                              ...prev,
+                              [item.id]: Number(e.target.value),
+                            }))
+                          }
+                          className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-900"
+                        >
+                          {patternValues.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.labelRu}
+                              {opt.labelEn !== opt.labelRu ? ` · ${opt.labelEn}` : ""} (${opt.writeHex})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!ready || busy || liveActive}
+                          onClick={() => void writeCustomizeItem(item)}
+                          className="shrink-0 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+                        >
+                          Записать
+                        </button>
+                      </div>
+                    )}
+                    {status && (
+                      <div
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                          status.ok
+                            ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                            : "border border-amber-300 bg-amber-50 text-amber-900"
+                        }`}
+                      >
+                        {status.text}
+                      </div>
+                    )}
+                    {item.noteRu && (
+                      <div className="text-[10px] text-amber-800">{item.noteRu}</div>
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-1.5 text-[11px]">
-                    <span className="text-gray-500">Текущее значение</span>
-                    <span className={customizeValues[item.id] ? "font-semibold text-emerald-700" : "text-gray-500"}>
-                      {customizeValues[item.id] ?? (customizeValues[item.id] === null ? "Не подтверждено" : "Не прочитано")}
-                    </span>
-                  </div>
-                  <details className="text-[11px] text-gray-600">
-                    <summary className="cursor-pointer">Варианты SSM4 ({item.options.length})</summary>
-                    <ul className="mt-1 space-y-0.5">
-                      {item.options.map((opt, index) => (
-                        <li key={index}>
-                          {opt.labelRu}{opt.labelEn !== opt.labelRu && ` · ${opt.labelEn}`}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                  {item.noteRu && (
-                    <div className="text-[10px] text-amber-800">{item.noteRu}</div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

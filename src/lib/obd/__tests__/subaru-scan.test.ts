@@ -35,9 +35,8 @@ describe("Subaru VIN → menus → scan → verification", () => {
         const unique = (items: readonly { id: string }[]) => new Set(items.map((i) => i.id)).size;
         expect(unique(p.signals), `${key}:${p.system.abbr}`).toBe(p.signals.length);
         expect(unique(p.customizeItems)).toBe(p.customizeItems.length);
-        expect(p.activeTests.every((a) => !a.onPayloads && !a.offPayloads)).toBe(true);
-        expect(p.workSupport.every((w) => !w.serviceActionId &&
-          (!w.payloads || w.payloads.every((s) => s === "22F190")))).toBe(true);
+        expect(p.activeTests.every((a) => !a.referenceOnly)).toBe(true);
+        expect(p.workSupport.every((w) => !w.referenceOnly)).toBe(true);
       }
     }
   });

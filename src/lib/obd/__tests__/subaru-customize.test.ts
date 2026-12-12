@@ -6,12 +6,29 @@ import { SSM4_FULL_SYSTEMS } from "../subaru-ssm4-catalog";
 const system = (abbr: string) => SSM4_FULL_SYSTEMS.find((entry) => entry.abbr === abbr)!;
 
 describe("SSM4 F6 Customize", () => {
-  it("uses PidNoRead instead of the transmission write IDs and preserves reversed ON/OFF", () => {
+  it("uses PidNoRead for reading and PidNo for writing on transmission and preserves reversed ON/OFF", () => {
     const items = subaruCustomizeItems(system("TM"), [12022, 12022]);
     expect(items.map((item) => item.didHex)).toEqual(["1551", "1552"]);
+    expect(items.map((item) => item.writeDidHex)).toEqual(["1541", "1542"]);
+    expect(items[0].companionWrite).toEqual({ didHex: "1059", dataHex: "A1" });
     expect(items[0].decode?.([0])).toBe("ВКЛ.");
     expect(items[0].decode?.([0xff])).toBe("ВЫКЛ.");
     expect(items[0].decode?.([1])).toBeNull();
+    expect(items[0].encode?.(0)).toEqual([0x00]);
+    expect(items[0].encode?.(0xff)).toEqual([0xff]);
+  });
+
+  it("includes v36.01a Customize parameters for 2024 Outback Wilderness (BIU, PRG 1077, FSC 1032, CCU 10A1)", () => {
+    const prg = subaruCustomizeItems(system("PRG"), [12516]);
+    expect(prg.map((i) => i.didHex)).toEqual(["1081", "1077"]);
+    const fsc = subaruCustomizeItems(system("FSC"), [12575]);
+    expect(fsc.some((i) => i.didHex === "1032")).toBe(true);
+    const ccu = subaruCustomizeItems(system("CCU"), [12535]);
+    expect(ccu.some((i) => i.didHex === "10A1")).toBe(true);
+    const biu = subaruCustomizeItems(system("BIU"), [12201]);
+    expect(biu.some((i) => i.didHex === "10B6")).toBe(true);
+    expect(biu.some((i) => i.didHex === "1168")).toBe(true);
+    expect(biu.some((i) => i.didHex === "11A3")).toBe(true);
   });
 
   it("uses exact sparse patterns on bytes after the DID without coercing malformed data", () => {

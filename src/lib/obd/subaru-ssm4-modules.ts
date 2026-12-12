@@ -95,15 +95,20 @@ export interface SubaruCancelCodeSpec {
 
 export interface SubaruCustomizeOptionSpec {
   decode?: (data: number[]) => string | null;
+  encode?: (value: number, currentData?: readonly number[]) => number[] | null;
   id: string;
   nameEn: string;
   nameRu: string;
   txHex: string;
   rxHex: string;
+  nTaHex?: string;
   didHex: string;
+  writeDidHex?: string;
+  companionWrite?: { didHex: string; dataHex: string };
   categoryRu: string;
   defaultText: string;
   options: readonly { labelEn: string; labelRu: string; writeHex?: string }[];
+  patternValues?: readonly { value: number; labelEn: string; labelRu: string; writeHex: string }[];
   noteRu?: string;
 }
 
@@ -1148,9 +1153,19 @@ export function getSubaruBlockProfile(
   if (db && !db.targets.some((t) => t.txHex === system.txHex && t.rxHex === system.rxHex && t.nTaHex === system.nTaHex)) {
     system = { ...system, nTaHex: undefined, ...db.targets[0], ssmDtmId: db.dtm[0] ?? 0 };
   }
-  const cancelCodes = !db || !tx ? [] : (CANCEL_CODES_BY_TX[tx] ?? [])
+  const cancelCodes = absent || !tx ? [] : (CANCEL_CODES_BY_TX[tx] ?? [])
     .map((code) => ({ ...code, txHex: system.txHex, rxHex: system.rxHex }));
-  const customizeItems = db ? subaruCustomizeItems(system, db.ctm) : [];
+  const fallbackCtm: readonly number[] =
+    system.abbr === "MIRP"
+      ? [12600]
+      : system.abbr === "SMTP" || system.abbr === "SMTC"
+        ? [12231]
+        : system.abbr === "MET"
+          ? [12440]
+          : (system.ssmDtmId ?? 0) > 0
+            ? [system.ssmDtmId!]
+            : [];
+  const customizeItems = absent ? [] : subaruCustomizeItems(system, db ? db.ctm : fallbackCtm);
   let signals: readonly Ssm4SignalDef[] =
     system.ssmDtmId === 0
       ? []
