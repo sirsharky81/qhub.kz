@@ -397,6 +397,18 @@ export const SUBARU_ALL_DTC_TARGETS: readonly (ModuleDtcTarget & {
     mitsubishiKwp: false,
   },
   {
+    tx: 0x785,
+    rx: 0x78d,
+    abbr: "MC",
+    nameEn: "Wide Angle Mono Camera",
+    title: "Wide Angle Mono Camera · Широкоугольная монокулярная камера",
+    group: "Chassis",
+    primarySystemId: "sys-mc",
+    safetyCritical: true,
+    canSafeClear: true,
+    mitsubishiKwp: false,
+  },
+  {
     tx: 0x743,
     rx: 0x74b,
     abbr: "RVDR",
@@ -1093,7 +1105,7 @@ export function resolveSubaruVehicleRouting(context?: SubaruVehicleContext): Sub
 // Keep the independent legacy scan endpoints even when no model-specific
 // table is installed. ODS, LRS and ISS must not borrow their parent ECU's menu.
 const legacyDtcSystems: Ssm4SystemEntry[] = SUBARU_ALL_DTC_TARGETS
-  .filter((t) => ["DCCD", "DAM", "HPM", "ODS", "LRS", "ISS"].includes(t.abbr))
+  .filter((t) => ["DCCD", "DAM", "HPM", "MC", "ODS", "LRS", "ISS"].includes(t.abbr))
   .map((t) => ({
     id: `sys-${t.abbr.toLowerCase()}`, abbr: t.abbr, nameEn: t.nameEn, nameRu: t.title,
     txHex: t.tx.toString(16).toUpperCase(), rxHex: t.rx.toString(16).toUpperCase(),

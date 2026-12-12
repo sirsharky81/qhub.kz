@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ManualDtcLink } from "@/components/subaru/ManualDtcLink";
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import type { ModuleDtcReport, ObdBleSession } from "@/lib/obd/obd-session";
+import { subaruPidGroups } from "@/lib/obd/subaru-pid-groups";
 import {
   buildSsm4RequestHex,
   decodeSsm4SignalPayload,
@@ -144,14 +145,19 @@ export function SubaruBlockDetailView({
     return ["ALL", ...Array.from(set)];
   }, [profile.signals]);
 
+  const pidGroups = useMemo(
+    () => subaruPidGroups(profile.system, profile.signals, vehicleContext?.vin),
+    [profile, vehicleContext?.vin],
+  );
+  const pidGroup = pidGroups.find((group) => group.id === customListFilter);
   const visibleSignals = useMemo(() => {
     const q = sigQuery.trim().toLowerCase();
-    return profile.signals.filter((s) => {
-      if (customListFilter !== "ALL" && s.customList !== customListFilter) return false;
+    return (pidGroup?.signals ?? profile.signals).filter((s) => {
+      if (!pidGroup && customListFilter !== "ALL" && s.customList !== customListFilter) return false;
       if (!q) return true;
-      return `${s.nameEn} ${s.nameRu} ${s.shortName}`.toLowerCase().includes(q);
+      return `${s.nameEn} ${s.nameRu} ${s.shortName} $${s.addressOrDid}`.toLowerCase().includes(q);
     });
-  }, [profile.signals, customListFilter, sigQuery]);
+  }, [profile.signals, pidGroup, customListFilter, sigQuery]);
 
   const pickedSignals = useMemo(
     () => profile.signals.filter((s) => pickedIds.includes(s.id)),
@@ -1032,31 +1038,41 @@ export function SubaruBlockDetailView({
                   type="search"
                   value={sigQuery}
                   onChange={(e) => { setSigQuery(e.target.value); setSignalLimit(100); }}
-                  placeholder="Фильтр параметров…"
+                  placeholder="Название или DID…"
                   className="w-full sm:w-56 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs"
                 />
-                {customLists.length > 1 && (
+                {(customLists.length > 1 || pidGroups.length > 0) && (
                   <select
+                    aria-label="Группа параметров"
                     value={customListFilter}
                     onChange={(e) => { setCustomListFilter(e.target.value); setSignalLimit(100); }}
-                    className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs"
+                    className="max-w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs"
                   >
                     {customLists.map((cl) => (
                       <option key={cl} value={cl}>
                         {cl === "ALL" ? "Все группы" : cl}
                       </option>
                     ))}
+                    {pidGroups.length > 0 && (
+                      <optgroup label="SSM4 · доступные параметры">
+                        {pidGroups.map((group) => (
+                          <option key={group.id} value={group.id}>
+                            {group.label} ({group.signals.length})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 )}
                 <button
                   type="button"
-                  disabled={liveActive}
+                  disabled={liveActive || visibleSignals.length === 0}
                   onClick={() =>
                     setPickedIds(visibleSignals.slice(0, MAX_LIVE).map((s) => s.id))
                   }
                   className="rounded border border-gray-300 bg-white px-2 py-1 text-[11px] text-gray-700"
                 >
-                  Первые {MAX_LIVE}
+                  {visibleSignals.length > MAX_LIVE ? `Первые ${MAX_LIVE}` : `Выбрать (${visibleSignals.length})`}
                 </button>
                 <button
                   type="button"
@@ -1067,6 +1083,11 @@ export function SubaruBlockDetailView({
                   Сбросить выбор
                 </button>
               </div>
+              {pidGroup && (
+                <p className="text-[11px] text-gray-600">
+                  Показаны только доступные поля списка SSM4. Выбор группы не запускает тест.
+                </p>
+              )}
               <div className="max-h-56 overflow-y-auto divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
                 {visibleSignals.slice(0, signalLimit).map((sig) => {
                   const checked = pickedIds.includes(sig.id);
@@ -1085,6 +1106,9 @@ export function SubaruBlockDetailView({
                         <span className="truncate font-medium text-gray-900">
                           {sig.nameRu || sig.nameEn}
                         </span>
+                        {sig.protocol === "uds-22" && (
+                          <span className="shrink-0 font-mono text-[10px] text-gray-500">{sig.addressOrDid}</span>
+                        )}
                       </span>
                       {sig.unit ? (
                         <span className="shrink-0 font-mono text-[10px] text-gray-500">

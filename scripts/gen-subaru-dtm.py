@@ -1,4 +1,4 @@
-"""Build NA SSM4 MY21/22 read-only monitor tables: python scripts/gen-subaru-dtm.py [DB]."""
+"""Build NA SSM4 read-only monitor tables: python scripts/gen-subaru-dtm.py [DB]."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
+
+from subaru_na import model_year
 
 
 DEFAULT_DB = Path.home() / "Documents/Subaru-SSM4-Decoded/XML-Databases/NA/DB"
@@ -32,7 +34,7 @@ def decimal(s):
 def linked_tables(db):
     links = defaultdict(set)
     for vehicle in ET.parse(db / "VehicleSystem.xml").iter("Vehicle"):
-        if not re.search(r"\b2[12]MY\b.*>\s*SSM4$", vehicle.get("Comment", "")):
+        if not model_year(vehicle):
             continue
         for system in vehicle.findall("System"):
             for ecu in system.findall("Ecu[@DataMonitorDb]"):
@@ -41,7 +43,7 @@ def linked_tables(db):
                     raise ValueError(f"Unexpected monitor table: {link}")
                 links[int(link.split("_")[0])].add(system.attrib["ShortName"])
     if not links:
-        raise ValueError("No NA MY21/22 monitor tables found")
+        raise ValueError("No supported NA SSM4 monitor tables found")
     return links
 
 
@@ -118,7 +120,7 @@ def pack_table(db, prefix, en, ru):
     pids = ET.parse(db / f"{prefix}_DTM.xml").findall("Pid")
     # A replacement can remove another row by PidId without a PidNo.
     conditional = {p.get("PidId") for p in pids if p.get("ReplaceId")}
-    fields = {}
+    fields, by_pid = {}, {}
     conflicts = set()
     for pid in pids:
         if pid.get("PidId") in conditional:
@@ -128,6 +130,9 @@ def pack_table(db, prefix, en, ru):
             continue
         did, index, _, _, _, fmt = field
         key = did, index, *fmt[:3]
+        pid_id = pid.get("PidId")
+        if pid_id and by_pid.setdefault(pid_id, key) != key:
+            by_pid[pid_id] = None
         if fields.setdefault(key, field) != field:
             conflicts.add(key)
     # Store formats only once per table (e.g. hundreds of battery cells).
@@ -136,10 +141,35 @@ def pack_table(db, prefix, en, ru):
         if key not in conflicts:
             fmt = compact(field[-1])
             rows.append([*field[:-1], formats.setdefault(fmt, len(formats))])
-    return [[json.loads(f) for f in formats], rows]
+    return [[json.loads(f) for f in formats], rows], {
+        pid: key for pid, key in by_pid.items() if key and key not in conflicts
+    }
 
 
-def main(db):
+def monitor_groups(root, prefix, fields):
+    # Only named engine/transmission monitor lists for the same DTM prefix.
+    # Never build a request or derive a signal decoder from a list.
+    groups = {}
+    for path in sorted(root.glob(f"*/{prefix}/*.FCLT.json")):
+        data = json.loads(path.read_text(encoding="utf8"))
+        if not (len(data["items"]) == data["declaredCount"] == data["parsedCount"]):
+            raise ValueError(f"Incomplete list: {path}")
+        keys = []
+        for item in data["items"]:
+            key = fields.get(str(item["itemId"]))
+            if not key or item["address"] != key[0]:
+                continue
+            did, index, width, shift, bits = key
+            keys.append(f"{did}:{index}:{width}:{shift}:{2**bits - 1}")
+        name = path.name.removesuffix(".FCLT.json")
+        if keys and keys not in groups.values():
+            if name in groups:
+                raise ValueError(f"Conflicting group: {path}")
+            groups[name] = list(dict.fromkeys(keys))
+    return groups
+
+
+def main(db, pid_groups):
     links = linked_tables(db)
     en, ru = words(db / "M_English.xml"), words(db / "M_Russian.xml")
     lines = [
@@ -147,12 +177,22 @@ def main(db):
         "// Serialized by table: avoid eagerly constructing/inferencing thousands of tuples.",
         "export const DTM_TABLES: Readonly<Record<number, readonly [readonly string[], string]>> = {",
     ]
-    counts = Counter()
+    counts, groups = Counter(), {}
     for prefix in sorted(links):
-        table = pack_table(db, prefix, en, ru)
+        table, fields = pack_table(db, prefix, en, ru)
+        if pid_groups and prefix in (12002, 12022):
+            groups[prefix] = monitor_groups(pid_groups, prefix, fields)
+            if not groups[prefix]:
+                raise ValueError(f"No compatible monitor lists for {prefix} in {pid_groups}")
         counts[prefix] = len(table[1])
         lines.append(f"  {prefix}: [{compact(sorted(links[prefix]))}, {compact(compact(table))}],")
     lines.append("};")
+    if pid_groups:
+        if set(groups) != {12002, 12022}:
+            raise ValueError("Incomplete engine/transmission monitor tables")
+        output = OUTPUT.with_name("subaru-pid-groups.generated.json")
+        output.write_bytes((json.dumps(groups, indent=2) + "\n").encode())
+        print({p: {k: len(v) for k, v in g.items()} for p, g in groups.items()})
     OUTPUT.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
     print(f"{sum(counts.values())} fields from {len(links)} linked tables; empty:",
           [prefix for prefix, count in counts.items() if not count])
@@ -161,4 +201,6 @@ def main(db):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("db", nargs="?", type=Path, default=DEFAULT_DB)
-    main(parser.parse_args().db)
+    parser.add_argument("--pid-groups", type=Path, help="Snapshot PIDGroups/NA/Data/PIDGroup")
+    args = parser.parse_args()
+    main(args.db, args.pid_groups)

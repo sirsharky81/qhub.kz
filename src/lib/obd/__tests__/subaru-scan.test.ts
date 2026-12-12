@@ -44,8 +44,10 @@ describe("Subaru VIN → menus → scan → verification", () => {
 
   it("uses independent DTM, DTC, ACT, UTL and CTM tables and excludes transferred coding", () => {
     const get = (abbr: string) => profiles.find((p) => p.system.abbr === abbr)!;
+    const wilderness24 = getAllSubaruBlockProfiles({ vin: "4S4BTGUD2R3123456" });
     expect(targets.find((t) => t.abbr === "CCU")?.dtcDbIds).toEqual([12610]);
-    expect(get("HPM").workSupport.some((w) => w.nameEn === "Map Update")).toBe(true);
+    expect(wilderness24.find((p) => p.system.abbr === "MC")?.signals.length).toBeGreaterThan(100);
+    expect(wilderness24.find((p) => p.system.abbr === "MC")?.workSupport.some((w) => /selection of parameter|confirm on parameter/i.test(w.nameEn))).toBe(false);
     expect(get("EGI").activeTests.length).toBeGreaterThan(50);
     expect(get("EGI").workSupport.some((w) => w.nameEn === "Entry VIN" && !w.referenceOnly)).toBe(true);
     expect(get("RAB").tabs).not.toContain("active-test");
@@ -70,6 +72,20 @@ describe("Subaru VIN → menus → scan → verification", () => {
   });
 
   it.each(["4S4BTGUD6P3123456", "4S4BTGUD2R3123456", "4S4BTGUD5S3123456", "JF2SLABC5SH123456"])(
+    "resolves exact 23MY–25MY SSM4 profiles and enables DTC clear: %s", (value) => {
+      expect(subaruDbBlocks(value)?.length).toBeGreaterThan(30);
+      const scan = getSubaruScanTargets({ vin: value });
+      const target = scan.find((t) => t.key === fault.txHex)!;
+      expect(target.dtcDbIds).toEqual([12002]);
+      expect(canClearSubaruReport(fault, target)).toBe(true);
+      expect(canClearSubaruReport({ ...fault, dtcReadStatus: "refused" }, target)).toBe(false);
+      expect(canClearSubaruReport(fault, scan.find((t) => t.key === "7E0"))).toBe(false);
+      expect(scan.find((t) => t.key === "785")?.dtcDbIds).toEqual([12645]);
+      expect(scan.find((t) => t.key === "750:90")?.canSafeClear).toBe(true);
+    },
+  );
+
+  it.each(["4S4BTGUDXL3123454", "4S4BTGUD3T3123456", "JF2SKABCXLH123456", "JF2SLABC3TH123456"])(
     "retains standard DTC read/clear on a recognized Subaru outside the XML years: %s", (value) => {
       expect(subaruDbBlocks(value)).toBeNull();
       const scan = getSubaruScanTargets({ vin: value });

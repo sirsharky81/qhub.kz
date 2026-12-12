@@ -48,8 +48,8 @@ describe("NA MY21/22 SSM4 monitor data", () => {
     expect(decode(inj, [0x10, 0xa3, 10])?.text).toBe("2.56");
     const es = monitors("ES", 12425).find((s) => s.addressOrDid === "20A5")!;
     expect(decode(es, [0x20, 0xa5, 0x20, 0x03])?.numeric).toBe(800);
-    const yaw = monitors("FCRR", 12625).find((s) => s.addressOrDid === "1026")!;
-    expect(decode(yaw, [0x10, 0x26, 0x9c, 0xff])?.numeric).toBe(-0.474);
+    const mc = monitors("MC", 12645).find((s) => s.addressOrDid === "1026")!;
+    expect(decode(mc, [0x10, 0x26, 0xff, 0x9c])?.numeric).toBe(-0.474);
   });
 
   it("keeps distinct packed fields in the same byte and rejects truncated frames", () => {

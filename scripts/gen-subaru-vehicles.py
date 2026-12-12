@@ -5,28 +5,48 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from subaru_na import model_year
+
 
 DEFAULT_DB = Path.home() / "Documents/Subaru-SSM4-Decoded/XML-Databases/NA/DB"
 OUTPUT = Path(__file__).resolve().parents[1] / "src/lib/obd/subaru-vehicle-db.generated.json"
 
-# VinCode omits WMI and sometimes masks only a single model letter (e.g. V*).
+# VinCode omits WMI and sometimes masks only a single model letter (e.g. V*, S*, W*).
 # Intersect it with known NA chassis/year combinations, never expand a wildcard.
 COMMON = ("4S4BT", "4S3BW", "4S4WM", "JF2SK", "4S3GKA", "4S3GTA", "JF2GTA", "JF2GTD")
-PREFIXES = {"M": (*COMMON, "JF1VA"), "N": (*COMMON, "JF1VB", "JF1ZD")}
+LATE = ("4S4BT", "4S3BW", "4S4WM", "JF1VB", "JF1ZD")
+PREFIXES = {
+    "M": (*COMMON, "JF1VA"),
+    "N": (*COMMON, "JF1VB", "JF1ZD"),
+    "P": (*COMMON, "JF1VB", "JF1ZD"),
+    "R": (*LATE, "JF2SK", "4S3GUA", "4S4GUA", "JF1GUA", "JF2GUA"),
+    "S": ("4S4BT", "4S3BW", "JF2SL"),
+}
 DATABASES = {
     "dtm": "DataMonitorDb", "dtc": "DtcDb", "act": "ActiveTestDb",
     "utl": "EcuUtilityDb", "ctm": "UnitCustomizeDb",
 }
-EXTRAS = set("HPM MFD ALT AWD HPCM DMCM BECM BCCM DM HPC HVB OCPT DCCD DAM IMP BVP ESGW ASC ALW".split())
+EXTRAS = set(
+    "HPM MFD ALT AWD HPCM DMCM BECM BCCM DM HPC HVB OCPT DCCD DAM IMP BVP ESGW ASC ALW MC AS".split()
+)
 
 
-def matches(code, prefix, year):
-    mask, pattern = (bytes.fromhex(code.attrib[key].replace("$", "").replace(",", " "))
-                     for key in ("VinMask", "VinPtn"))
+def matches(mask, pattern, prefix, year):
     if len(mask) != 10 or len(pattern) != 10 or mask[9] != 255 or any(mask[len(prefix):9]):
         return False
     sample = (prefix.ljust(9) + year).encode("ascii")
     return all(a & m == b for a, m, b in zip(sample, mask, pattern))
+
+
+def vehicle_keys(vehicle):
+    year = model_year(vehicle)
+    if not year:
+        return []
+    codes = [tuple(bytes.fromhex(code.attrib[k].replace("$", "").replace(",", " "))
+                   for k in ("VinMask", "VinPtn")) for code in vehicle.findall("VinCode")]
+    prefixes = list(PREFIXES[year])
+    return [year + p for p in dict.fromkeys(prefixes)
+            if any(matches(mask, pattern, p, year) for mask, pattern in codes)]
 
 
 def build_block(system, components, names, aliases):
@@ -50,11 +70,12 @@ def build_block(system, components, names, aliases):
                 if value not in dbs[key]:
                     dbs[key].append(value)
 
-    # In this release each alternate CAN target of a system has the same
-    # prefixes. Do not silently apply one target's databases to another.
-    dbs = next(iter(targets.values()))
-    if any(other != dbs for other in targets.values()):
-        raise ValueError(f"{abbr} requires per-target database sets: {targets}")
+    dbs = {k: [] for k in DATABASES}
+    for other in targets.values():
+        for k, vals in other.items():
+            for v in vals:
+                if v not in dbs[k]:
+                    dbs[k].append(v)
     block = {"abbr": abbr, "targets": [], **dbs}
     for tx, rx, nta in targets:
         address = {"txHex": tx, "rxHex": rx}
@@ -80,13 +101,12 @@ def generate(db):
 
     blocks, profiles, lookup = [], {}, {}
     for vehicle in vehicles.findall("Vehicle"):
-        if vehicle.get("Category3") != "3001":
-            continue
-        keys = [year + prefix for year, prefixes in PREFIXES.items() for prefix in prefixes
-                if any(matches(code, prefix, year) for code in vehicle.findall("VinCode"))]
+        keys = vehicle_keys(vehicle)
         if not keys:
             continue
         profile = vehicle.attrib["Id"]
+        if profile in profiles:
+            raise ValueError(f"Duplicate vehicle ID {profile}")
         for key in keys:
             if key in lookup:
                 raise ValueError(f"Ambiguous VIN rule {key}")
@@ -104,7 +124,8 @@ def generate(db):
             if row not in blocks:
                 blocks.append(row)
             profiles[profile].append(blocks.index(row))
-    if len(lookup) != sum(map(len, PREFIXES.values())) or len(profiles) != 13:
+    required = {year + prefix for year in "MN" for prefix in PREFIXES[year]}
+    if not required.issubset(lookup) or len({lookup[key] for key in required}) != 13:
         raise ValueError(f"Incomplete NA 21/22MY VIN index: {lookup}")
     return {"lookup": lookup, "profiles": profiles, "blocks": blocks}
 

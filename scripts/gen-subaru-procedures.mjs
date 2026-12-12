@@ -19,15 +19,19 @@ const en = dictionary("English");
 const ru = dictionary("Russian");
 const files = new Set();
 for (const vehicle of xml("VehicleSystem.xml").VehicleSystemTable.Vehicle) {
-  if (!/\b(?:21|22)MY\b/.test(vehicle["@Comment"])) continue;
+  if (vehicle["@Category3"] !== "3001" || !/\b2[1-5]MY\b.*>\s*SSM4$/.test(vehicle["@Comment"])) continue;
   for (const system of vehicle.System ?? []) {
     for (const ecu of system.Ecu ?? []) {
       for (const key of ["@ActiveTestDb", "@EcuUtilityDb"]) {
-        if (ecu[key]) files.add(ecu[key]);
+        if (!ecu[key]) continue;
+        const valid = key === "@ActiveTestDb" ? /^\d+_ACT\.xml$/ : /^\d+_(UTL|Utility)\.xml$/;
+        if (!valid.test(ecu[key])) throw new Error(`Invalid ${key}: ${ecu[key]}`);
+        files.add(ecu[key]);
       }
     }
   }
 }
+if (!files.size) throw new Error("No supported NA SSM4 procedures");
 const catalog = { act: {}, utl: {} };
 const excluded = new Set([
   // ECU Info is shown separately.
@@ -43,7 +47,7 @@ for (const file of [...files].sort()) {
     const id = row[isAct ? "@SignalName" : "@UtilityName"];
     if (!id || excluded.has(id)) return;
     if (!isAct && (/^1244[0-9]$/.test(prefix) ||
-        (/^1242[15]$/.test(prefix) && ["IDS_MENUITEM_PARAM_SEL", "IDS_MNUDIC_00094"].includes(id)))) return;
+        (/^(1242[15]|12645)$/.test(prefix) && ["IDS_MENUITEM_PARAM_SEL", "IDS_MNUDIC_00094"].includes(id)))) return;
     const name = en.get(id) || ru.get(id);
     if (!name) return;
     if (!isAct && /immobili[sz]er|(?:key|transponder|res cm|telematics cm).*(?:regist|delet|eras)|regist.*(?:key|transponder|res cm|telematics cm)/i.test(name)) return;

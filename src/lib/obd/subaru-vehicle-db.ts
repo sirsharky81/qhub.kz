@@ -21,10 +21,10 @@ const profiles = new Map<string, readonly SubaruDbBlock[]>(
 /** NA VIN shape only: allow masked/replaced serials without verifying the checksum. */
 export function subaruDbBlocks(vin?: string | null): readonly SubaruDbBlock[] | null {
   const value = vin?.trim().toUpperCase();
-  if (!value || !/^[A-HJ-NPR-Z0-9]{6}[A-HJ-NPR-Z][A-HJ-NPR-Z0-9][0-9X][MN][A-HJ-NPR-Z0-9]{2}\d{5}$/.test(value)) {
+  if (!value || !/^[A-HJ-NPR-Z0-9]{6}[A-HJ-NPR-Z][A-HJ-NPR-Z0-9][0-9X][MNPRS][A-HJ-NPR-Z0-9]{2}\d{5}$/.test(value)) {
     return null;
   }
-  // GK/GT require position 6 (A vs hybrid D). Never retry an unknown code
+  // GK/GT/GU require position 6 (e.g. A vs hybrid D). Never retry an unknown code
   // against a shorter prefix or the other model year.
   const length = value[3] === "G" ? 6 : 5;
   const id = lookup[value[9] + value.slice(0, length)];
