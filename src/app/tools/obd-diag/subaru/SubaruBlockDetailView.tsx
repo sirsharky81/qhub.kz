@@ -1457,7 +1457,7 @@ export function SubaruBlockDetailView({
                               [item.id]: Number(e.target.value),
                             }))
                           }
-                          className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-900"
+                          className="w-full sm:w-auto sm:min-w-[200px] sm:flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs font-medium text-gray-900"
                         >
                           {patternValues.map((opt) => (
                             <option key={opt.value} value={opt.value}>

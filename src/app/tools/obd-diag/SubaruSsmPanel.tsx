@@ -314,8 +314,8 @@ function SubaruConnection({
     <div className="space-y-3">
       {/* Vehicle Header: VIN Auto-Detect + Model & Year Selector */}
       <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-2.5">
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] font-medium text-gray-500">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+          <label className="flex w-full sm:min-w-[260px] sm:flex-1 flex-col gap-1 text-[11px] font-medium text-gray-500">
             <span>Модель Subaru</span>
             <select
               disabled={busy || scanning}
@@ -324,7 +324,7 @@ function SubaruConnection({
                 setSelectedSystemId(null);
                 setSelectedVehicleId(e.target.value);
               }}
-              className="w-full min-w-0 rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-900"
+              className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-900"
             >
               <option value="">Модель не определена</option>
               {SSM4_VEHICLES.map((v) => (
@@ -334,35 +334,37 @@ function SubaruConnection({
               ))}
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-[11px] font-medium text-gray-500">
-            <span>Год выпуска</span>
-            <select
-              disabled={busy || scanning}
-              value={selectedModelYear ?? vinDecoded?.modelYear ?? ""}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSelectedModelYear(val ? Number(val) : null);
+          <div className="flex w-full sm:w-auto items-end gap-2">
+            <label className="flex flex-1 sm:flex-none flex-col gap-1 text-[11px] font-medium text-gray-500">
+              <span>Год выпуска</span>
+              <select
+                disabled={busy || scanning}
+                value={selectedModelYear ?? vinDecoded?.modelYear ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedModelYear(val ? Number(val) : null);
+                }}
+                className="w-full sm:w-36 rounded-lg border border-gray-300 bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-900"
+              >
+                <option value="">Авто (по VIN)</option>
+                {[2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015].map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr} MY
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={!ready || busy || scanning}
+              onClick={() => {
+                void identifyByVin();
               }}
-              className="rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-900"
+              className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
             >
-              <option value="">Авто (по VIN)</option>
-              {[2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015].map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr} MY
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            disabled={!ready || busy || scanning}
-            onClick={() => {
-              void identifyByVin();
-            }}
-            className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
-          >
-            Определить по VIN
-          </button>
+              Определить по VIN
+            </button>
+          </div>
         </div>
 
         {/* Decoded Vehicle Strip */}

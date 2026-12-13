@@ -1117,14 +1117,14 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     <section className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-end gap-2">
         {vehicles.length > 0 ? (
-          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-gray-500">
+          <label className="flex w-full sm:min-w-[240px] sm:flex-1 flex-col gap-1 text-xs text-gray-500">
             <span>{vinMatches.length > 1 && !vehicle ? "Модели по VIN" : "Машина"}</span>
             <select
               value={vehicle?.vkey ?? ""}
               onChange={(event) => {
                 if (event.target.value) void chooseVehicle(event.target.value);
               }}
-              className="w-full min-w-0 rounded-lg border border-gray-300 bg-gray-50 px-2 py-2 text-sm text-gray-900"
+              className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-900"
             >
               <option value="">Выберите</option>
               {(vinMatches.length > 1 && !vehicle ? vinMatches : vehicles).map((item) => (
