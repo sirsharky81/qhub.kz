@@ -61,6 +61,7 @@ function SubaruConnection({
 
   const [vin, setVin] = useState<string | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState("");
+  const [selectedModelYear, setSelectedModelYear] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // All-system DTC scan state
@@ -70,13 +71,17 @@ function SubaruConnection({
   const [scanDoneCount, setScanDoneCount] = useState(0);
   const stopScanRef = useRef(false);
   const vinAutoTriedRef = useRef(false);
-  const manualVehiclePickedRef = useRef(false);
 
   const vinDecoded = useMemo(() => decodeSubaruVinInfo(vin), [vin]);
-  const currentVehicle = SSM4_VEHICLES.find((v) => v.id === selectedVehicleId);
+  const effectiveVehicleId = selectedVehicleId || vinDecoded?.vehicle?.id || "";
+  const currentVehicle = SSM4_VEHICLES.find((v) => v.id === effectiveVehicleId);
+  const effectiveModelYear =
+    selectedModelYear ?? vinDecoded?.modelYear ?? (effectiveVehicleId ? 2024 : null);
   const model = useMemo<SubaruVehicleContext>(() => ({
-    vehicleId: selectedVehicleId, vin, modelYear: vinDecoded?.modelYear,
-  }), [selectedVehicleId, vin, vinDecoded]);
+    vehicleId: effectiveVehicleId || undefined,
+    vin,
+    modelYear: effectiveModelYear,
+  }), [effectiveVehicleId, vin, effectiveModelYear]);
   const targets = useMemo(() => getSubaruScanTargets(model), [model]);
   const systems = useMemo(() => getSubaruSystems(model), [model]);
   const selectedSystem = systems.find((s) => s.id === selectedSystemId);
@@ -92,6 +97,7 @@ function SubaruConnection({
     setReportsByTx({});
     setVin(null);
     setSelectedVehicleId("");
+    setSelectedModelYear(null);
     setScanProgress(null);
     setScanDoneCount(0);
     setStatusMsg(null);
@@ -108,20 +114,13 @@ function SubaruConnection({
     if (!ready) return null;
     const hint = decodeSubaruVinInfo(vinHint);
     if (hint) return hint.vin;
-    try {
-      const identity = await session.readVehicleIdentity();
-      const decoded = decodeSubaruVinInfo(identity.vin);
-      if (decoded) return decoded.vin;
-    } catch {
-      /* fallback to direct UDS 22 F190 probes */
-    }
     for (const [tx, rx] of [
-      ["7E0", "7E8"],
       ["7A2", "7AA"],
+      ["7E0", "7E8"],
       ["783", "78B"],
       ["752", "75A"],
-      ["7E1", "7E9"],
       ["7A3", "7AB"],
+      ["7E1", "7E9"],
     ] as const) {
       if (stopScanRef.current) return null;
       try {
@@ -135,11 +134,17 @@ function SubaruConnection({
         /* try next ECU */
       }
     }
+    try {
+      const identity = await session.readVehicleIdentity();
+      const decoded = decodeSubaruVinInfo(identity.vin);
+      if (decoded) return decoded.vin;
+    } catch {
+      /* ignore Mode 09 failure */
+    }
     return null;
   }, [ready, session, vinHint]);
 
   const identifyByVin = useCallback(async () => {
-    resetVehicle();
     stopScanRef.current = false;
     setBusy(true);
     setError(null);
@@ -150,6 +155,9 @@ function SubaruConnection({
         const info = decodeSubaruVinInfo(foundVin);
         if (info?.vehicle) {
           setSelectedVehicleId(info.vehicle.id);
+          if (info.modelYear) {
+            setSelectedModelYear(info.modelYear);
+          }
           setStatusMsg(
             `Определено по VIN ${foundVin}: ${info.vehicle.nameRu}${info.modelYear ? ` · ${info.modelYear} MY` : ""}`,
           );
@@ -166,7 +174,7 @@ function SubaruConnection({
     } finally {
       setBusy(false);
     }
-  }, [readSubaruVin, ready, setBusy, setError, resetVehicle]);
+  }, [readSubaruVin, ready, setBusy, setError]);
 
   // Auto-detect VIN once when vehicle connection becomes ready
   useEffect(() => {
@@ -174,7 +182,7 @@ function SubaruConnection({
       vinAutoTriedRef.current = false;
       return;
     }
-    if (busy || manualVehiclePickedRef.current) return;
+    if (busy) return;
     const hinted = decodeSubaruVinInfo(vinHint)?.vin;
     if (vinAutoTriedRef.current && (!hinted || hinted === vin)) return;
     vinAutoTriedRef.current = true;
@@ -204,17 +212,34 @@ function SubaruConnection({
     else discardReports(list);
     onActivity?.("scan");
     try {
+      let activeList = list;
+      if (all && !vin) {
+        const foundVin = await readSubaruVin();
+        if (foundVin) {
+          setVin(foundVin);
+          const info = decodeSubaruVinInfo(foundVin);
+          const nextVehicleId = info?.vehicle?.id ?? effectiveVehicleId;
+          const nextYear = selectedModelYear ?? info?.modelYear ?? (nextVehicleId ? 2024 : null);
+          if (info?.vehicle) setSelectedVehicleId(info.vehicle.id);
+          if (info?.modelYear && selectedModelYear == null) setSelectedModelYear(info.modelYear);
+          activeList = getSubaruScanTargets({
+            vehicleId: nextVehicleId || undefined,
+            vin: foundVin,
+            modelYear: nextYear,
+          });
+        }
+      }
       const reports = await session.scanAllModuleDtcs("6", all ? (msg, partial) => {
         setScanProgress(msg);
         setScanDoneCount(partial.length);
         setReportsByTx(reportsByTarget(partial));
-      } : undefined, () => stopScanRef.current, list, "subaru");
-      if (observations && observations.generation === generation) observations.scanned(reports, list.length);
+      } : undefined, () => stopScanRef.current, activeList, "subaru");
+      if (observations && observations.generation === generation) observations.scanned(reports, activeList.length);
       setReportsByTx((prev) => ({ ...prev, ...reportsByTarget(reports) }));
       if (all) {
         const count = reports.filter((r) => r.dtcReadStatus === "ok").length;
         setScanDoneCount(reports.length);
-        setScanProgress(`${stopScanRef.current ? "Остановлено" : "Опрос завершён"}. Прочитано: ${count} из ${list.length}.`);
+        setScanProgress(`${stopScanRef.current ? "Остановлено" : "Опрос завершён"}. Прочитано: ${count} из ${activeList.length}.`);
       }
       onActivity?.(reports.some((r) => r.dtcReadStatus === "ok") ? "scan-ok" : "scan-fail");
     } catch (err) {
@@ -287,17 +312,16 @@ function SubaruConnection({
 
   return (
     <div className="space-y-3">
-      {/* Vehicle Header: VIN Auto-Detect + Model Selector (like SSM4 + Mitsubishi Diagnostics) */}
+      {/* Vehicle Header: VIN Auto-Detect + Model & Year Selector */}
       <div className="rounded-xl border border-gray-200 bg-white p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] font-medium text-gray-500">
             <span>Модель Subaru</span>
             <select
               disabled={busy || scanning}
-              value={selectedVehicleId}
+              value={effectiveVehicleId}
               onChange={(e) => {
-                manualVehiclePickedRef.current = true;
-                resetVehicle();
+                setSelectedSystemId(null);
                 setSelectedVehicleId(e.target.value);
               }}
               className="w-full min-w-0 rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-900"
@@ -310,11 +334,29 @@ function SubaruConnection({
               ))}
             </select>
           </label>
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-gray-500">
+            <span>Год выпуска</span>
+            <select
+              disabled={busy || scanning}
+              value={selectedModelYear ?? vinDecoded?.modelYear ?? ""}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedModelYear(val ? Number(val) : null);
+              }}
+              className="rounded-lg border border-gray-300 bg-gray-50 px-2.5 py-2 text-xs font-semibold text-gray-900"
+            >
+              <option value="">Авто (по VIN)</option>
+              {[2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015].map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr} MY
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             disabled={!ready || busy || scanning}
             onClick={() => {
-              manualVehiclePickedRef.current = false;
               void identifyByVin();
             }}
             className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
@@ -340,9 +382,9 @@ function SubaruConnection({
           <span className="rounded-md bg-gray-100 px-2 py-0.5 font-medium text-gray-700">
             Платформа: {currentVehicle.platform}
           </span></>}
-          {vinDecoded?.modelYear && (
+          {effectiveModelYear && (
             <span className="rounded-md bg-blue-50 px-2 py-0.5 font-semibold text-blue-800">
-              {vinDecoded.modelYear} MY
+              {effectiveModelYear} MY
             </span>
           )}
           {vinDecoded && vinDecoded.plantCountry !== "Неизвестно" && (
@@ -359,14 +401,14 @@ function SubaruConnection({
         </div>
 
         {statusMsg && <p className="text-xs text-gray-800">{statusMsg}</p>}
-        <p className="text-xs text-amber-900">
+        <p className="text-xs text-emerald-900">
           {vin && !validSubaruVinChecksum(vin)
             ? "Контрольная цифра VIN не совпадает. Проверьте VIN перед очисткой ошибок."
             : !currentVehicle
-              ? "Определите Subaru по VIN или выберите модель вручную, чтобы получить доступ к очистке ошибок."
-              : subaruDbBlocks(vin)
-                ? "Профиль SSM4 NA по VIN. Наличие блока и отдельных функций зависит от комплектации и версии ПО."
-                : "Доступны чтение и очистка подтверждённых ошибок. Точного профиля SSM4 нет: список блоков общий, часть настроек и сервисных функций недоступна."}
+              ? "Определите автомобиль по VIN или выберите модель и год выпуска для полного профиля диагностики."
+              : subaruDbBlocks(vin, model)
+                ? `Профиль диагностики ${currentVehicle.nameRu}${effectiveModelYear ? ` (${effectiveModelYear} MY)` : ""}: ${systems.length} блоков управления.`
+                : `Доступны чтение и очистка ошибок (${systems.length} блоков управления).`}
         </p>
         {!ready && (
           <p className="text-[11px] text-gray-500">
@@ -407,7 +449,7 @@ function SubaruConnection({
       {/* View 1: All Systems Fault Scan */}
       {mainTab === "faults" && (
         <SubaruAllFaultsView
-          key={`${vin}:${selectedVehicleId}`}
+          key={`${vin}:${effectiveVehicleId}:${effectiveModelYear ?? ""}`}
           systems={systems}
           targets={targets}
           vehicleContext={vehicleContext}
@@ -432,7 +474,7 @@ function SubaruConnection({
       {mainTab === "blocks" && (
         selectedSystem ? (
           <SubaruBlockDetailView
-            key={`${vin}:${selectedVehicleId}:${selectedSystem.id}:${selectedSystem.txHex}:${selectedSystem.nTaHex}`}
+            key={`${vin}:${effectiveVehicleId}:${effectiveModelYear ?? ""}:${selectedSystem.id}:${selectedSystem.txHex}:${selectedSystem.nTaHex}`}
             system={selectedSystem}
             session={session}
             ready={ready}
@@ -447,7 +489,7 @@ function SubaruConnection({
             onBackToList={() => setSelectedSystemId(null)}
             vin={vin}
             vehicle={currentVehicle}
-            modelYear={vinDecoded?.modelYear ?? null}
+            modelYear={effectiveModelYear}
             vehicleContext={vehicleContext}
           />
         ) : (

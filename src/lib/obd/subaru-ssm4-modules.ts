@@ -1119,7 +1119,7 @@ const legacyDtcSystems: Ssm4SystemEntry[] = SUBARU_ALL_DTC_TARGETS
   }));
 
 export function getSubaruSystems(context?: SubaruVehicleContext): readonly Ssm4SystemEntry[] {
-  const blocks = subaruDbBlocks(context?.vin);
+  const blocks = subaruDbBlocks(context?.vin, context);
   if (!blocks) return context ? [...SSM4_FULL_SYSTEMS, ...legacyDtcSystems] : SSM4_FULL_SYSTEMS;
   return blocks.flatMap((block): Ssm4SystemEntry[] => {
     const target = block.targets[0];
@@ -1147,8 +1147,8 @@ export function getSubaruBlockProfile(
   system: Ssm4SystemEntry,
   context?: SubaruVehicleContext,
 ): SubaruBlockProfile {
-  const db = subaruDbBlock(context?.vin, system.abbr);
-  const absent = !db && !!subaruDbBlocks(context?.vin);
+  const db = subaruDbBlock(context?.vin, system.abbr, context);
+  const absent = !db && !!subaruDbBlocks(context?.vin, context);
   const tx = SSM4_FULL_SYSTEMS.find((s) => s.id === system.id)?.txHex;
   if (db && !db.targets.some((t) => t.txHex === system.txHex && t.rxHex === system.rxHex && t.nTaHex === system.nTaHex)) {
     system = { ...system, nTaHex: undefined, ...db.targets[0], ssmDtmId: db.dtm[0] ?? 0 };
@@ -1283,7 +1283,7 @@ export function getSubaruCandidateCanTargets(
     ? { txHex: cleanTx, rxHex: cleanRx, nTaHex: cleanNta }
     : { txHex: cleanTx, rxHex: cleanRx };
 
-  const blocks = subaruDbBlocks(context?.vin);
+  const blocks = subaruDbBlocks(context?.vin, context);
   if (blocks) {
     const matches = (t: SubaruCanTargetPair) =>
       t.txHex === cleanTx && t.rxHex === cleanRx && t.nTaHex === cleanNta;
@@ -1466,7 +1466,7 @@ export function getSubaruScanTargets(context: SubaruVehicleContext): SubaruScanT
     ? validSubaruVinChecksum(context.vin) && !!matchSsm4VehicleByVin(context.vin)
     : SSM4_VEHICLES.some((v) => v.id === context.vehicleId);
   for (const system of getSubaruSystems(context)) {
-    const db = subaruDbBlock(context.vin, system.abbr);
+    const db = subaruDbBlock(context.vin, system.abbr, context);
     if (db && !db.dtc.length) continue;
     const pairs = db?.targets ?? getSubaruCandidateCanTargets(
       system.txHex, system.rxHex, system.nTaHex, context,

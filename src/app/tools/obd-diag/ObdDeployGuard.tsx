@@ -33,6 +33,15 @@ export function ObdDeployGuard({ pageBuildId }: { pageBuildId: string }) {
         const data = (await res.json()) as { buildId?: string };
         if (data.buildId && data.buildId !== pageBuildId) {
           setStale(true);
+          try {
+            const seenBuild = sessionStorage.getItem("qhub.obd.auto-build");
+            if (seenBuild !== data.buildId) {
+              sessionStorage.setItem("qhub.obd.auto-build", data.buildId);
+              hardReload();
+            }
+          } catch {
+            /* ignore storage errors */
+          }
         }
       } catch {
         /* offline */

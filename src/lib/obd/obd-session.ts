@@ -1892,24 +1892,34 @@ export class ObdBleSession {
         }
 
         if (subaru) {
-          const read = async (sid: 0x19 | 0x03) => {
+          const read = async (sid: 0x19 | 0x03, timeoutMs = 1_600) => {
             const command = sid === 0x19 ? "1902FF" : "03";
-            const raw = await this.udsExchange(target.tx, target.rx, command, 1_400, target.nTaHex).catch(() => "");
+            const raw = await this.udsExchange(target.tx, target.rx, command, timeoutMs, target.nTaHex).catch(() => "");
             return subaru.parseSubaruDtcRead(raw, target, sid);
           };
+          if (target.nTaHex) {
+            await this.elm?.sendCommand("ATSTFF", 1_000).catch(() => "");
+          }
           // Default session first. Preserve an actual NRC if the retry is silent.
           const verifyStored = target.verifyMode03 && target.mode03Fallback && !target.nTaHex &&
             (target.tx === 0x7e0 || target.tx === 0x7e1);
           dtcReadService = verifyStored ? 0x03 : 0x19;
-          let result = await read(dtcReadService);
-          if (!verifyStored && result.nrc != null && result.nrc !== 0x78) {
+          let result = await read(dtcReadService, target.nTaHex ? 2_200 : 1_600);
+          if (!verifyStored && (result.nrc === 0x78 || (result.dtcReadStatus === "incomplete" && result.nrc == null))) {
+            await this.elm?.sendCommand("ATSTFF", 1_000).catch(() => "");
+            const retryPending = await read(0x19, 2_400);
+            if (retryPending.responded) result = retryPending;
+          } else if (!verifyStored && result.nrc != null && result.nrc !== 0x78) {
             const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex).catch(() => "");
             const p10 = parseUdsResponse(raw10, 0x10);
             if (p10.kind === "positive" && p10.payload[0] === 0x03) {
               sessionOpened = true;
-              const retry = await read(0x19);
+              const retry = await read(0x19, 2_000);
               if (retry.responded) result = retry;
             }
+          }
+          if (target.nTaHex) {
+            await this.elm?.sendCommand("ATST64", 1_000).catch(() => "");
           }
           const allowMode03 = target.mode03Fallback ?? isObdPowertrain;
           if (!verifyStored && allowMode03 && result.dtcReadStatus !== "ok" && result.dtcReadStatus !== "incomplete") {
@@ -2048,58 +2058,60 @@ export class ObdBleSession {
           }
         }
 
-        // If responded, quickly read F197 / F18E if available
+        // If responded, quickly read F197 / F18E if available (skip during Subaru DTC scan to avoid delayed frame bleed)
         if (responded) {
-          try {
-            const raw97 = await this.udsExchange(target.tx, target.rx, "22F197", 800, target.nTaHex);
-            const p97 = parseUdsResponse(raw97, 0x22);
-            if (p97.kind === "positive" && p97.payload.length > 2) {
-              const txt = p97.payload
-                .slice(2)
-                .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
-                .join("")
-                .replace(/\s+/g, " ")
-                .trim();
-              if (txt.length >= 3) systemName = txt;
-            }
-          } catch {
-            /* ignore */
-          }
-          try {
-            const raw8e = await this.udsExchange(target.tx, target.rx, "22F18E", 800, target.nTaHex);
-            const p8e = parseUdsResponse(raw8e, 0x22);
-            if (p8e.kind === "positive" && p8e.payload.length > 2) {
-              const txt = p8e.payload
-                .slice(2)
-                .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
-                .join("")
-                .replace(/\s+/g, " ")
-                .trim();
-              if (txt.length >= 4 && !/^0+$/.test(txt)) partNumber = txt;
-            }
-          } catch {
-            /* ignore */
-          }
-          if ((!partNumber || !diagVersion) && allowMitsubishiKwp) {
+          if (!subaru) {
             try {
-              const raw87 = await this.udsExchange(target.tx, target.rx, "1A87", 800);
-              const p87 = parseUdsResponse(raw87, 0x1a);
-              if (p87.kind === "positive" && p87.payload.length > 2) {
-                const identity = parseMitsubishiModuleIdentity("1A87", p87.payload);
-                if (identity.partNumber) partNumber = partNumber ?? identity.partNumber;
-                if (identity.diagVersion) diagVersion = diagVersion ?? identity.diagVersion;
-                if (!partNumber) {
-                  const txt = p87.payload
-                    .slice(1)
-                    .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
-                    .join("")
-                    .replace(/\s+/g, " ")
-                    .trim();
-                  if (txt.length >= 4) partNumber = txt;
-                }
+              const raw97 = await this.udsExchange(target.tx, target.rx, "22F197", 800, target.nTaHex);
+              const p97 = parseUdsResponse(raw97, 0x22);
+              if (p97.kind === "positive" && p97.payload.length > 2) {
+                const txt = p97.payload
+                  .slice(2)
+                  .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
+                  .join("")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                if (txt.length >= 3) systemName = txt;
               }
             } catch {
               /* ignore */
+            }
+            try {
+              const raw8e = await this.udsExchange(target.tx, target.rx, "22F18E", 800, target.nTaHex);
+              const p8e = parseUdsResponse(raw8e, 0x22);
+              if (p8e.kind === "positive" && p8e.payload.length > 2) {
+                const txt = p8e.payload
+                  .slice(2)
+                  .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
+                  .join("")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                if (txt.length >= 4 && !/^0+$/.test(txt)) partNumber = txt;
+              }
+            } catch {
+              /* ignore */
+            }
+            if ((!partNumber || !diagVersion) && allowMitsubishiKwp) {
+              try {
+                const raw87 = await this.udsExchange(target.tx, target.rx, "1A87", 800);
+                const p87 = parseUdsResponse(raw87, 0x1a);
+                if (p87.kind === "positive" && p87.payload.length > 2) {
+                  const identity = parseMitsubishiModuleIdentity("1A87", p87.payload);
+                  if (identity.partNumber) partNumber = partNumber ?? identity.partNumber;
+                  if (identity.diagVersion) diagVersion = diagVersion ?? identity.diagVersion;
+                  if (!partNumber) {
+                    const txt = p87.payload
+                      .slice(1)
+                      .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
+                      .join("")
+                      .replace(/\s+/g, " ")
+                      .trim();
+                    if (txt.length >= 4) partNumber = txt;
+                  }
+                }
+              } catch {
+                /* ignore */
+              }
             }
           }
           if (sessionOpened && target.tx !== 0x763 && target.tx !== 0x750) {

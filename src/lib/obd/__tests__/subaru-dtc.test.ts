@@ -169,4 +169,24 @@ describe("Subaru session DTC results", () => {
     await expect(session.clearModuleDtcsSafe("6", "620", "504")).resolves.toContain("KWP");
     expect(sent).toContain("1081");
   });
+
+  it("handles extended-addressing multi-frame DTCs, 7F 19 78 retry, and skips 22F197/22F18E during Subaru scan", async () => {
+    // 750:XX extended ISO-TP multi-frame (10 hex chars in frame 0, 12 hex chars in frame 1)
+    const extRead = parseSubaruDtcRead("00B\r0:5902FF0D38\r1:12010D381428", target);
+    expect(extRead.dtcReadStatus).toBe("ok");
+    expect(extRead.dtcs).toHaveLength(2);
+
+    // 59 02 00 availability mask with 0 DTCs and null-padded 00 00 00 00 slots
+    expect(parseSubaruDtcRead("59 02 00", target).dtcReadStatus).toBe("ok");
+    expect(parseSubaruDtcRead("59 02 FF 00 00 00 00", target)).toMatchObject({ dtcReadStatus: "ok", dtcs: [] });
+
+    // 7F 19 78\rNO DATA followed by delayed positive response on retry, without 22F197/22F18E bleed
+    const { session, sent } = offline({
+      "1902FF": ["7F 19 78\rNO DATA", "59 02 FF 0D 38 12 01"],
+    });
+    const [report] = await session.scanAllModuleDtcs("6", undefined, undefined, [target], "subaru");
+    expect(report).toMatchObject({ dtcReadStatus: "ok", dtcs: [{ code: "P0D38-12", active: true }] });
+    expect(sent).not.toContain("22F197");
+    expect(sent).not.toContain("22F18E");
+  });
 });

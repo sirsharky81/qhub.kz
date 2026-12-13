@@ -151,8 +151,8 @@ export function SubaruBlockDetailView({
   }, [profile.signals]);
 
   const pidGroups = useMemo(
-    () => subaruPidGroups(profile.system, profile.signals, vehicleContext?.vin),
-    [profile, vehicleContext?.vin],
+    () => subaruPidGroups(profile.system, profile.signals, vehicleContext?.vin, vehicleContext),
+    [profile, vehicleContext],
   );
   const pidGroup = pidGroups.find((group) => group.id === customListFilter);
   const visibleSignals = useMemo(() => {
@@ -1200,7 +1200,7 @@ export function SubaruBlockDetailView({
                       </option>
                     ))}
                     {pidGroups.length > 0 && (
-                      <optgroup label="SSM4 · доступные параметры">
+                      <optgroup label="Группы параметров блока">
                         {pidGroups.map((group) => (
                           <option key={group.id} value={group.id}>
                             {group.label} ({group.signals.length})
@@ -1231,7 +1231,7 @@ export function SubaruBlockDetailView({
               </div>
               {pidGroup && (
                 <p className="text-[11px] text-gray-600">
-                  Показаны только доступные поля списка SSM4. Выбор группы не запускает тест.
+                  Показаны доступные параметры выбранной группы. Выбор группы не запускает тест.
                 </p>
               )}
               <div className="max-h-56 overflow-y-auto divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">

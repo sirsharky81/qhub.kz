@@ -17,8 +17,9 @@ export function subaruPidGroups(
   system: Ssm4SystemEntry,
   signals: readonly Ssm4SignalDef[],
   vin?: string | null,
+  context?: { vehicleId?: string | null; modelYear?: number | null } | null,
 ) {
-  const db = subaruDbBlock(vin, system.abbr);
+  const db = subaruDbBlock(vin, system.abbr, context);
   const prefix = db ? (db.dtm.length === 1 ? db.dtm[0] : undefined) : system.ssmDtmId;
   const groups = prefix === 12002 && system.abbr === "EGI" ? lists[12002]
     : prefix === 12022 && system.abbr === "TM" ? lists[12022] : null;

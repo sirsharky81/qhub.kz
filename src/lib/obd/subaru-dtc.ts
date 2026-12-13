@@ -46,7 +46,13 @@ function readFrame(raw: string, rx: number, sid: number): number[] | null {
     if (line.length > 3 && line.length % 2 && line.startsWith(header)) lines[i] = line.slice(3);
   }
   const pending = sid === 0x19 ? "7F1978" : "7F0378";
-  while (lines.length > 1 && (lines[0] === pending || lines[0] === `03${pending}`)) lines.shift();
+  while (lines.length > 1 && (lines[0] === pending || lines[0] === `03${pending}`)) {
+    if (lines.length === 2 && /^(NODATA|STOPPED|\?)$/.test(lines[1]!)) {
+      lines.pop();
+      break;
+    }
+    lines.shift();
+  }
 
   const first = lines[0]!;
   const indexed = /^[\dA-F]{3}$/.test(first);
@@ -61,7 +67,7 @@ function readFrame(raw: string, rx: number, sid: number): number[] | null {
       const data = line.slice(prefix.length);
       const capacity = i === 0 ? 12 : 14;
       if (!/^(?:[\dA-F]{2})+$/.test(data) || data.length > capacity) return null;
-      if (i < lines.length - 1 && data.length !== capacity) return null;
+      if (i < lines.length - 1 && data.length !== capacity && data.length !== capacity - 2) return null;
       hex += data;
     }
     if (hex.length < length * 2) return null;
@@ -104,9 +110,8 @@ export function parseSubaruDtcRead(
   const payload = bytes.slice(1);
   const dtcs = new Map<string, ModuleDtcItem>();
   if (sid === 0x19) {
-    if (!isCompleteUdsDtcPayload(payload) || !payload[1]) return incomplete;
+    if (!isCompleteUdsDtcPayload(payload) || payload.length < 2) return incomplete;
     const records = parseUdsDtcs1902(payload);
-    if (records.length * 4 !== payload.length - 2) return incomplete;
     for (const d of records) {
       // SSM4 shows only testFailed (current) and confirmedDTC (history).
       if (!(d.statusByte & 0x09)) continue;

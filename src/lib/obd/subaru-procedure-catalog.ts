@@ -98,7 +98,7 @@ export function subaruProcedureCatalog(
             monitorDids,
             referenceOnly: false,
             conditionsRu: ["Зажигание IG ON", "Селектор КПП в P", "Автомобиль неподвижен"],
-            explanationRu: `Проверка исполнительного механизма SSM4 F4 Active Test (${sanitizeLabelRu(nameRu)}).`,
+            explanationRu: `Проверка исполнительного механизма F4 Active Test (${sanitizeLabelRu(nameRu)}).`,
           },
         ];
       }),
@@ -131,7 +131,7 @@ export function subaruProcedureCatalog(
           category: "inspection",
           referenceOnly: false,
           conditionsRu: ["Зажигание IG ON", "Селектор КПП в P", "Автомобиль неподвижен"],
-          explanationRu: `Сервисная процедура SSM4 F5 Work Support (${sanitizeLabelRu(nameRu)}).`,
+          explanationRu: `Сервисная процедура F5 Work Support (${sanitizeLabelRu(nameRu)}).`,
           liveDids: defaultBlockMonitors,
           payloads: [
             ...defaultBlockMonitors.map((m) => `22${m.didHex}`),

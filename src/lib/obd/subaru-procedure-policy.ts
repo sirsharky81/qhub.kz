@@ -57,7 +57,7 @@ export function resolveSubaruFunction(
   service?: SubaruServiceActionSpec,
 ): ReadPlan | { message: string } {
   if (selection.kind !== "cancel-code" && selection.item.referenceOnly) {
-    return { message: "Справочная запись SSM4. Чтение и запуск недоступны." };
+    return { message: "Справочная запись. Чтение и запуск недоступны." };
   }
   const block = vin && subaruDbBlock(vin, system.abbr);
   if (!block) return { message: "Модель или блок не подтверждены по VIN. Запросы отключены." };

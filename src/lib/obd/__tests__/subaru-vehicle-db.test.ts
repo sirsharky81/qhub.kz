@@ -83,4 +83,12 @@ describe("NA SSM4 vehicle database", () => {
       expect(subaruDbBlock(value, "EGI")).toBeUndefined();
     }
   });
+
+  it("resolves model + modelYear profiles up to 2025 MY (Outback, Forester, Crosstrek, WRX, BRZ)", () => {
+    expect(subaruDbBlocks(null, { vehicleId: "bt-outback-sgp", modelYear: 2022 })).toHaveLength(37);
+    expect(subaruDbBlocks(null, { vehicleId: "bt-outback-sgp", modelYear: 2024 })).toHaveLength(38);
+    expect(subaruDbBlocks(null, { vehicleId: "bt-outback-sgp", modelYear: 2025 })).toHaveLength(38);
+    expect(subaruDbBlock(null, "MC", { vehicleId: "bt-outback-sgp", modelYear: 2025 })?.targets[0]?.txHex).toBe("785");
+    expect(subaruDbBlocks(vin("JF1BT", "R"), { vehicleId: "bt-outback-sgp", modelYear: 2024 })).toHaveLength(38);
+  });
 });
