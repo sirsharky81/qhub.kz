@@ -36,6 +36,15 @@ import {
   readMitsubishiFreezeFrame,
   type MitsubishiFreezeFrameResult,
 } from "@/lib/obd/mitsubishi-freeze-frame";
+import {
+  executeFcmCalibrationMode,
+  FCM_CALIBRATION_MODES,
+  FCM_RX_HEX,
+  FCM_TX_HEX,
+  readFcmAlignmentStatus,
+  type FcmAlignmentStatus,
+  type FcmCalibrationModeNumber,
+} from "@/lib/obd/mitsubishi-fcm-calibration";
 import type { MitsubishiCatalogMutExecutionResult } from "@/lib/obd/mitsubishi-mut-catalog-executor";
 import type { MitsubishiMeterReport, MitsubishiTcmTelemetry } from "@/lib/obd/mitsubishi-modules";
 import {
@@ -158,6 +167,10 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
   const stopActuatorRef = useRef(false);
   const [freezeFrames, setFreezeFrames] = useState<Record<string, MitsubishiFreezeFrameResult>>({});
   const [ffLoadingKey, setFfLoadingKey] = useState<string | null>(null);
+  const [fcmStatus, setFcmStatus] = useState<FcmAlignmentStatus | null>(null);
+  const [fcmNote, setFcmNote] = useState<string | null>(null);
+  const [specialMonitorValues, setSpecialMonitorValues] = useState<Record<string, Record<string, string>>>({});
+  const [specialInputValues, setSpecialInputValues] = useState<Record<string, number>>({});
 
   const catalogStarted = useRef(false);
   const vinAutoTried = useRef(false);
@@ -684,6 +697,49 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       .filter((group) => group.steps.length > 0);
   }, [serviceMutSpecial, serviceSearch]);
 
+  const isFcmServiceEcu =
+    serviceEcu?.txCanId === FCM_TX_HEX && serviceEcu?.rxCanId === FCM_RX_HEX;
+
+  const runFcmMode = async (mode: FcmCalibrationModeNumber) => {
+    if (!serviceEcu || phase !== "vehicle" || busy) return;
+    const spec = FCM_CALIBRATION_MODES.find((m) => m.mode === mode)!;
+    const confirmed = window.confirm(
+      `Калибровка радара ACC / FCM — ${spec.titleRu}\n\n${spec.hintRu}\n\nКоманда: ${spec.commandHex}\n\nВыполнить Mode ${mode}?`,
+    );
+    if (!confirmed) return;
+    setBusy(true);
+    setError(null);
+    setFcmNote(null);
+    try {
+      setStatus(`ACC/FCM: выполнение Mode ${mode} (${spec.commandHex})…`);
+      const res = await executeFcmCalibrationMode(session, mode, serviceEcu.txCanId, serviceEcu.rxCanId);
+      if (res.status) setFcmStatus(res.status);
+      setFcmNote(res.noteRu);
+      setStatus(res.success ? `ACC/FCM Mode ${mode} выполнен` : res.noteRu);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : `Ошибка ACC/FCM Mode ${mode}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshFcmStatus = async () => {
+    if (!serviceEcu || phase !== "vehicle" || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setStatus("ACC/FCM: чтение статуса калибровки (21 07)…");
+      const next = await readFcmAlignmentStatus(session, serviceEcu.txCanId, serviceEcu.rxCanId);
+      setFcmStatus(next);
+      setFcmNote(next ? next.summaryRu : "Блок ACC/FCM не вернул данные 21 07.");
+      setStatus(next ? "Статус калибровки ACC/FCM обновлён" : null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось прочитать 21 07 ACC/FCM");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const serviceEcuProcedures = useMemo(() => {
     if (!serviceEcu) return [];
     const bySkey = serviceMutSkey
@@ -813,11 +869,67 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     return body.skey;
   };
 
-  const runCatalogMutStep = async (step: CatalogMutStep, ecu: CatalogEcu, uploadHex?: string) => {
+  const readStepMonitorSignals = async (step: CatalogMutStep, ecu: CatalogEcu) => {
+    const monSignals = step.monitorSignals ?? [];
+    if (monSignals.length === 0 || phase !== "vehicle") return;
+    const tx = ecu.txCanId;
+    const rx = ecu.rxCanId;
+    try {
+      await session.sendUds("6", tx, rx, shouldPreferUdsOverKwp(ecu) ? "10 03" : "10 92", false);
+    } catch {
+      /* optional session */
+    }
+    const groups = new Map<string, CatalogSignal[]>();
+    for (const sig of monSignals) {
+      const k = `${sig.service.toString(16)}-${sig.localId.toString(16)}`;
+      const bucket = groups.get(k) ?? [];
+      bucket.push(sig);
+      groups.set(k, bucket);
+    }
+    const decodedMap: Record<string, string> = {};
+    for (const group of groups.values()) {
+      const first = group[0]!;
+      const req =
+        first.service === 0x22
+          ? `22 ${first.localId.toString(16).padStart(4, "0")}`
+          : `${first.service.toString(16).padStart(2, "0")} ${first.localId.toString(16).padStart(2, "0")}`;
+      try {
+        const { parsed } = await session.sendUds("6", tx, rx, req, false);
+        for (const sig of group) {
+          const d = parsed.kind === "positive" ? decodeCatalogSignal(sig, parsed.payload) : null;
+          decodedMap[sig.id] = d ? `${d.text}${sig.unit ? ` ${sig.unit}` : ""}` : "—";
+        }
+      } catch {
+        for (const sig of group) decodedMap[sig.id] = "—";
+      }
+    }
+    setSpecialMonitorValues((prev) => ({ ...prev, [step.id]: decodedMap }));
+  };
+
+  const runCatalogMutStep = async (
+    step: CatalogMutStep,
+    ecu: CatalogEcu,
+    uploadHex?: string,
+    inputValue?: number,
+  ) => {
     if (phase !== "vehicle" || busy) return;
     if (liveRunning.current) {
       stopLive.current = true;
       setLive(false);
+    }
+    if (step.readOnly && step.monitorSignals && step.monitorSignals.length > 0) {
+      setBusy(true);
+      setError(null);
+      try {
+        setStatus(`Чтение: ${step.nameRu}…`);
+        await readStepMonitorSignals(step, ecu);
+        setStatus(`Считано: ${step.nameRu} (${step.monitorSignals.length} параметров)`);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Не удалось считать показания");
+      } finally {
+        setBusy(false);
+      }
+      return;
     }
     let binaryHex = uploadHex;
     if (step.expectsBinaryUpload && !binaryHex) {
@@ -832,8 +944,12 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       const buffer = await file.arrayBuffer();
       binaryHex = [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
     }
+    const chosenInput = inputValue ?? specialInputValues[step.id] ?? step.inputParam?.options[0]?.value;
+    const chosenLabel =
+      step.inputParam?.options.find((opt) => opt.value === chosenInput)?.ru ??
+      step.inputParam?.options.find((opt) => opt.value === chosenInput)?.en;
     const confirmed = window.confirm(
-      `${step.nameRu}\n\nБлок: ${ecu.nameRu}\nАдрес: ${ecu.txCanId}→${ecu.rxCanId}\n\nВыполнить шаг MUT (Actuator / Special)?`,
+      `${step.nameRu}${chosenLabel ? ` (${chosenLabel})` : ""}\n\nБлок: ${ecu.nameRu}\nАдрес: ${ecu.txCanId}→${ecu.rxCanId}\n\nВыполнить команду MUT?`,
     );
     if (!confirmed) return;
     setBusy(true);
@@ -842,7 +958,8 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     const isInteractiveActuator =
       (step.udsServiceId === 0x30 || step.udsServiceId === 0x2f) &&
       step.actType !== 2 &&
-      step.actType !== 4;
+      step.actType !== 4 &&
+      !step.inputParam;
     if (isInteractiveActuator) {
       stopActuatorRef.current = false;
       setActiveActuatorId(step.id);
@@ -855,6 +972,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         rxCanId: ecu.rxCanId,
         step,
         uploadHex: binaryHex,
+        ...(chosenInput != null ? { inputValue: chosenInput } : {}),
         preferUds: shouldPreferUdsOverKwp(ecu),
         ...(isInteractiveActuator
           ? {
@@ -868,6 +986,9 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
           : {}),
       });
       setMutResult(res);
+      if (res.success && step.monitorSignals && step.monitorSignals.length > 0) {
+        await readStepMonitorSignals(step, ecu);
+      }
       setStatus(res.success ? `Выполнено: ${step.nameRu}` : `Отказ: ${step.nameRu}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Функция MUT не выполнена");
@@ -1555,6 +1676,119 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         {/* TAB 1: Special Function (MUT-III: calibrations, resets, learnings, fid=*08 / 60000 / 60001) */}
         {serviceTab === "special" ? (
           <div className="space-y-2.5">
+            {isFcmServiceEcu ? (
+              <div className="space-y-2.5 rounded-xl border border-amber-400/80 bg-amber-50/50 p-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-bold text-gray-900">
+                      Калибровка радара ACC / FCM (Learning · fid 60000)
+                    </h4>
+                    <p className="mt-0.5 text-[11px] leading-snug text-gray-600">
+                      По бюллетеню MSB-16X35-001: ровная площадка, мишень MB993007 на 1070 мм по оси авто, зажигание ON (двигатель заглушен), сектор 5×2,5 м перед радаром свободен.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={phase !== "vehicle" || busy}
+                    onClick={() => void refreshFcmStatus()}
+                    className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-40"
+                  >
+                    Статус (21 07)
+                  </button>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {FCM_CALIBRATION_MODES.map((spec) => {
+                    const done =
+                      spec.mode === 1
+                        ? fcmStatus?.mode1Done
+                        : spec.mode === 2
+                          ? fcmStatus?.mode2Done
+                          : fcmStatus?.mode3Done;
+                    return (
+                      <div
+                        key={spec.mode}
+                        className={`flex flex-col justify-between gap-2 rounded-lg border p-2.5 ${
+                          done ? "border-emerald-400 bg-emerald-50/70" : "border-gray-200 bg-white"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-gray-900">Mode {spec.mode}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                done
+                                  ? "bg-emerald-600 text-white"
+                                  : fcmStatus
+                                    ? "bg-gray-200 text-gray-700"
+                                    : "bg-gray-100 text-gray-500"
+                              }`}
+                            >
+                              {done ? "Done" : fcmStatus ? "Not done" : spec.mirrorAngleRu}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[10px] leading-snug text-gray-600">{spec.hintRu}</p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={phase !== "vehicle" || busy}
+                          onClick={() => void runFcmMode(spec.mode)}
+                          className="w-full rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+                        >
+                          Запустить Mode {spec.mode}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {fcmStatus ? (
+                  <div
+                    className={`rounded-lg border p-2.5 text-xs ${
+                      fcmStatus.outcome === "ok"
+                        ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                        : fcmStatus.outcome === "failed_8"
+                          ? "border-red-400 bg-red-50 text-red-950"
+                          : "border-amber-300 bg-white text-gray-900"
+                    }`}
+                  >
+                    <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                      <div>
+                        <div className="text-[10px] text-gray-500">Винт верт. (No.57)</div>
+                        <div className="font-mono text-sm font-bold">
+                          {fcmStatus.verticalScrewTurns > 0 ? "+" : ""}
+                          {fcmStatus.verticalScrewTurns.toFixed(2)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-gray-500">Винт гориз. (No.58)</div>
+                        <div className="font-mono text-sm font-bold">
+                          {fcmStatus.horizontalScrewTurns > 0 ? "+" : ""}
+                          {fcmStatus.horizontalScrewTurns.toFixed(2)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-gray-500">Угол верт. (измер.)</div>
+                        <div className="font-mono text-sm font-semibold">
+                          {fcmStatus.verticalMeasuredDeg != null ? `${fcmStatus.verticalMeasuredDeg}°` : "—"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-gray-500">Угол гориз. (измер.)</div>
+                        <div className="font-mono text-sm font-semibold">
+                          {fcmStatus.horizontalMeasuredDeg != null ? `${fcmStatus.horizontalMeasuredDeg}°` : "—"}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-[11px] font-medium">{fcmNote || fcmStatus.summaryRu}</p>
+                  </div>
+                ) : fcmNote ? (
+                  <p className="rounded-lg border border-gray-200 bg-white p-2 text-[11px] text-gray-700">
+                    {fcmNote}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             {serviceEcu && serviceEcuSpecialProcs.length > 0 ? (
               <div className="space-y-2 rounded-lg border border-amber-300/80 bg-amber-50/40 p-2.5">
                 <div className="text-[11px] font-semibold text-amber-950">
@@ -1592,33 +1826,94 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
               </p>
             ) : filteredServiceSpecial.length > 0 ? (
               <div className="max-h-[28rem] space-y-2.5 overflow-y-auto pr-0.5">
-                {filteredServiceSpecial.map((group) => (
+                {filteredServiceSpecial
+                  .filter((group) => !(isFcmServiceEcu && group.fid === 60000))
+                  .map((group) => (
                   <div key={group.fid} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
                     <h4 className="text-xs font-semibold text-gray-900">
                       {group.nameRu}{" "}
                       <span className="font-mono text-[10px] font-normal text-gray-500">fid {group.fid}</span>
                     </h4>
-                    <ul className="mt-2 space-y-1.5">
-                      {group.steps.map((step) => (
-                        <li key={step.id} className="rounded-lg border border-gray-200/80 bg-white p-2">
+                    <ul className="mt-2 space-y-2">
+                      {group.steps.map((step) => {
+                        const monVals = specialMonitorValues[step.id];
+                        const chosenInput =
+                          specialInputValues[step.id] ?? step.inputParam?.options[0]?.value;
+                        return (
+                        <li key={step.id} className="space-y-2 rounded-lg border border-gray-200/80 bg-white p-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="min-w-0 flex-1 text-xs text-gray-800">
+                            <p className="min-w-0 flex-1 text-xs font-medium text-gray-800">
                               {step.nameRu || step.nameEn}
+                              {step.readOnly ? (
+                                <span className="ml-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-normal text-gray-600">
+                                  только чтение · {step.monitorSignals?.length ?? 0} парам.
+                                </span>
+                              ) : null}
                               {step.expectsBinaryUpload ? (
                                 <span className="ml-1.5 text-[10px] text-amber-800">· файл .dat / snapshot</span>
                               ) : null}
                             </p>
-                            <button
-                              type="button"
-                              disabled={phase !== "vehicle" || busy}
-                              onClick={() => void runCatalogMutStep(step, serviceEcu)}
-                              className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
-                            >
-                              {step.expectsBinaryUpload ? "Загрузить…" : "Выполнить"}
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!step.readOnly && step.monitorSignals && step.monitorSignals.length > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={phase !== "vehicle" || busy}
+                                  onClick={() => void readStepMonitorSignals(step, serviceEcu)}
+                                  className="shrink-0 rounded-lg border border-gray-300 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                                >
+                                  Статус
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                disabled={phase !== "vehicle" || busy}
+                                onClick={() => void runCatalogMutStep(step, serviceEcu, undefined, chosenInput)}
+                                className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+                              >
+                                {step.readOnly
+                                  ? "Считать"
+                                  : step.expectsBinaryUpload
+                                    ? "Загрузить…"
+                                    : "Выполнить"}
+                              </button>
+                            </div>
                           </div>
+                          {step.inputParam ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10px] text-gray-500">Режим:</span>
+                              {step.inputParam.options.map((opt) => (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() =>
+                                    setSpecialInputValues((prev) => ({ ...prev, [step.id]: opt.value }))
+                                  }
+                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                                    chosenInput === opt.value
+                                      ? "border-gray-900 bg-gray-900 text-white"
+                                      : "border-gray-300 bg-gray-50 text-gray-700 hover:bg-gray-100"
+                                  }`}
+                                >
+                                  {opt.ru || opt.en}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                          {step.monitorSignals && step.monitorSignals.length > 0 ? (
+                            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded border border-gray-100 bg-gray-50/80 p-2 text-[10px]">
+                              {step.monitorSignals.map((sig) => (
+                                <div key={sig.id} className="min-w-0">
+                                  <dt className="truncate text-gray-500">{sig.nameRu || sig.nameEn}</dt>
+                                  <dd className="font-mono font-semibold text-gray-900">
+                                    {monVals?.[sig.id] ?? "—"}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          ) : null}
                         </li>
-                      ))}
+                        );
+                      })}
                     </ul>
                   </div>
                 ))}

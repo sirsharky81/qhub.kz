@@ -17,27 +17,49 @@ export interface MitsubishiCatalogMutExecutionResult {
 const UDS_16BIT_DID_SIDS = new Set([0x22, 0x2e, 0x2f]);
 
 export function buildCatalogMutRequestHex(
-  step: Pick<CatalogMutStep, "udsServiceId" | "localId" | "reqMsg">,
+  step: Pick<CatalogMutStep, "udsServiceId" | "localId" | "reqMsg" | "inputParam">,
   uploadHex?: string,
+  inputValue?: number,
 ): string | null {
   const sid = step.udsServiceId;
   if (sid == null || sid < 0 || sid > 0xff) return null;
   const body = (uploadHex ?? step.reqMsg).replace(/\s+/g, "").replace(/^0x/i, "");
   const sidHex = sid.toString(16).padStart(2, "0");
+  let full: string;
   if (UDS_16BIT_DID_SIDS.has(sid)) {
     const did =
       step.localId != null && step.localId >= 0 ? step.localId.toString(16).padStart(4, "0") : "";
-    return `${sidHex}${did}${body}`;
+    full = `${sidHex}${did}${body}`;
+  } else {
+    const lid =
+      step.localId != null && step.localId >= 0 ? step.localId.toString(16).padStart(2, "0") : "";
+    if (
+      sid === 0x21 ||
+      sid === 0x30 ||
+      sid === 0x31 ||
+      sid === 0x32 ||
+      sid === 0x33 ||
+      sid === 0x3b ||
+      sid === 0x1a ||
+      sid === 0x14 ||
+      sid === 0x18
+    ) {
+      full = `${sidHex}${lid}${body}`;
+    } else {
+      full = body.length > 0 ? `${sidHex}${body}` : sidHex;
+    }
   }
-  const lid =
-    step.localId != null && step.localId >= 0 ? step.localId.toString(16).padStart(2, "0") : "";
-  if (sid === 0x21 || sid === 0x30 || sid === 0x31 || sid === 0x32 || sid === 0x33) {
-    return `${sidHex}${lid}${body}`;
+  if (step.inputParam && inputValue != null && Number.isFinite(inputValue)) {
+    // bytePos is 1-based after SID (bytePos=3 -> index 3 in full bytes [SID, LID, b2, b3])
+    const byteOffset = step.inputParam.bytePos;
+    const byteLen = Math.max(1, step.inputParam.byteLen);
+    const valHex = (Math.trunc(inputValue) >>> 0).toString(16).padStart(byteLen * 2, "0").slice(-byteLen * 2);
+    const charPos = byteOffset * 2;
+    if (charPos + byteLen * 2 <= full.length) {
+      full = full.slice(0, charPos) + valHex + full.slice(charPos + byteLen * 2);
+    }
   }
-  if (sid === 0x3b || sid === 0x1a || sid === 0x14 || sid === 0x18) {
-    return `${sidHex}${lid}${body}`;
-  }
-  return body.length > 0 ? `${sidHex}${body}` : sidHex;
+  return full;
 }
 
 /**
@@ -67,6 +89,8 @@ export interface ExecuteCatalogMutStepOptions {
   rxCanId: string;
   step: CatalogMutStep;
   uploadHex?: string;
+  /** Selected value for MUT-III <param_list><type>18</type> input parameter (e.g., Mode1=32). */
+  inputValue?: number;
   /** True when the ECU uses UDS (10 03 / 2F / 3E 00) instead of MMC KWP-CAN (10 92 / 30). */
   preferUds?: boolean;
   /** Interactive hold loop: while returning false, keeps sending TesterPresent until stopped or maxHoldMs elapses. */
@@ -84,7 +108,7 @@ export async function executeCatalogMutStep(
 ): Promise<MitsubishiCatalogMutExecutionResult> {
   const tx = Number.parseInt(options.txCanId, 16);
   const rx = Number.parseInt(options.rxCanId, 16);
-  const requestHex = buildCatalogMutRequestHex(options.step, options.uploadHex);
+  const requestHex = buildCatalogMutRequestHex(options.step, options.uploadHex, options.inputValue);
   if (!requestHex) {
     throw new Error(`Не удалось собрать диагностический кадр для «${options.step.nameRu}»`);
   }

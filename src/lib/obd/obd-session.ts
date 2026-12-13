@@ -1605,6 +1605,7 @@ export class ObdBleSession {
     rxCanId: string;
     step: CatalogMutStep;
     uploadHex?: string;
+    inputValue?: number;
     preferUds?: boolean;
     shouldStop?: () => boolean;
     maxHoldMs?: number;

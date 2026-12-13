@@ -319,8 +319,14 @@ function parseEcuExdf(entry) {
         return { value: val, en: tr.en || str, ru: tr.ru || tr.en || str };
       });
       const uTr = unitNames.get(unitId) || { en: "", ru: "" };
+      const paramTypeRaw = qChunk.match(/<param_list[^>]*>[\s\S]*?<type>(\d+)<\/type>/)?.[1];
+      const paramType = paramTypeRaw != null ? Number(paramTypeRaw) : undefined;
       // MUT-III CstCodeType: 0 = BCD, 1 = Type_2C (signed), 2 = SignNumber (signed), 3 = UnsignNumber.
       const signed = codeType != null ? codeType === 1 || codeType === 2 : dataType === 1;
+      const inputParam =
+        paramType === 18 && enums.length > 0 && bytePos >= 1 && byteLen >= 1
+          ? { bytePos, byteLen, options: enums }
+          : undefined;
       quals.set(qid, {
         udsServiceId: udsSid > 0 ? `0x${udsSid.toString(16).toUpperCase().padStart(2, "0")}` : null,
         localId: lid >= 0 ? `0x${lid.toString(16).toUpperCase().padStart(2, "0")}` : null,
@@ -341,6 +347,7 @@ function parseEcuExdf(entry) {
         decimals: format,
         enums: enums.length > 0 ? enums : undefined,
         scales: includeScales ? validScales : undefined,
+        ...(inputParam ? { inputParam } : {}),
       });
     }
 
@@ -422,9 +429,9 @@ function parseEcuExdf(entry) {
       return `${sidHex}${lidHex}${tail}`;
     }
 
-    function extractFunctionSteps(funcBody, defaultService) {
-      const steps = [];
-      const seenKeys = new Set();
+    function parseGroups(funcBody) {
+      const groups = [];
+      const byGid = new Map();
       for (const gm of funcBody.matchAll(/<group gid="([^"]+)">([\s\S]*?)<\/group>/g)) {
         const grpId = gm[1];
         const grpBody = gm[2];
@@ -439,40 +446,130 @@ function parseEcuExdf(entry) {
           const q = qid && qid !== "0" ? quals.get(qid) : undefined;
           return { no, gid, iid, qid, actType, q };
         });
+        const entry = { grpId, rawItems };
+        groups.push(entry);
+        byGid.set(grpId, entry);
+      }
+      return { groups, byGid };
+    }
+
+    function toMonitorSignal(it, grpId) {
+      if (!it.q || !it.q.udsServiceId || it.q.bytePos < 2 || it.q.byteLen < 1) return null;
+      const hasItemName = it.iid && it.iid !== "0" && itemNames.has(it.iid);
+      const tr =
+        (hasItemName && itemNames.get(it.iid)) ||
+        (it.gid && groupNames.get(it.gid)) ||
+        groupNames.get(grpId) || { en: it.iid || grpId, ru: it.iid || grpId };
+      if (!tr.en || tr.en === "NON") return null;
+      const { reqMsg: _req, inputParam: _ip, ...rest } = it.q;
+      return {
+        itemNo: it.no,
+        nameEn: tr.en,
+        nameRu: tr.ru,
+        ...rest,
+      };
+    }
+
+    function extractFunctionSteps(funcBody, defaultService, isActuator = false) {
+      const { groups, byGid } = parseGroups(funcBody);
+      // Identify monitor-only groups linked from act_type=1 action items (<group_id>1880001</group_id>)
+      const linkedMonitorGids = new Set();
+      if (!isActuator) {
+        for (const { rawItems } of groups) {
+          for (const it of rawItems) {
+            if (it.actType === 1 && it.gid && byGid.has(it.gid)) {
+              linkedMonitorGids.add(it.gid);
+            }
+          }
+        }
+      }
+
+      const WRITE_SIDS = new Set(["0x30", "0x31", "0x3B", "0x2E", "0x2F", "0x14"]);
+      const steps = [];
+      const seenKeys = new Set();
+
+      for (const { grpId, rawItems } of groups) {
+        if (!isActuator && linkedMonitorGids.has(grpId)) continue;
         const executable = rawItems.filter((it) => it.q && it.q.udsServiceId);
         if (executable.length === 0) continue;
 
         const stopItem = executable.find((it) => it.actType === 2 || it.actType === 4);
         const stopReqHex = stopItem ? buildFullHex(stopItem.q) : "";
         const startItems = executable.filter((it) => it.actType === 1);
-        const primaryItems =
-          startItems.length > 0
+        const writeItems = executable.filter(
+          (it) => it.actType !== 2 && it.actType !== 3 && it.actType !== 4 && WRITE_SIDS.has(it.q.udsServiceId),
+        );
+        const actionItems = isActuator
+          ? startItems.length > 0
             ? startItems
-            : executable.filter((it) => it.actType !== 2 && it.actType !== 3 && it.actType !== 4);
+            : executable.filter((it) => it.actType !== 2 && it.actType !== 3 && it.actType !== 4)
+          : startItems.length > 0
+            ? startItems
+            : writeItems;
 
-        for (const it of primaryItems) {
-          const hasItemName = it.iid && it.iid !== "0" && itemNames.has(it.iid);
-          const tr =
-            (hasItemName && itemNames.get(it.iid)) ||
-            (it.gid && groupNames.get(it.gid)) ||
-            groupNames.get(grpId) || { en: it.iid || grpId, ru: it.iid || grpId };
-          if (!tr.en || tr.en === "NON") continue;
-          const dedupKey = `${it.q.udsServiceId}:${it.q.localId}:${it.q.reqMsg}:${tr.en}`;
-          if (seenKeys.has(dedupKey)) continue;
-          seenKeys.add(dedupKey);
+        if (actionItems.length > 0) {
+          for (const it of actionItems) {
+            const hasItemName = it.iid && it.iid !== "0" && itemNames.has(it.iid);
+            const tr =
+              (hasItemName && itemNames.get(it.iid)) ||
+              (it.gid && groupNames.get(it.gid)) ||
+              groupNames.get(grpId) || { en: it.iid || grpId, ru: it.iid || grpId };
+            if (!tr.en || tr.en === "NON") continue;
+            const dedupKey = `${it.q.udsServiceId}:${it.q.localId}:${it.q.reqMsg}:${tr.en}`;
+            if (seenKeys.has(dedupKey)) continue;
+            seenKeys.add(dedupKey);
+
+            // Attach linked monitor table signals if this action points to a monitor group (e.g. 1880001)
+            const monitorSignals = [];
+            if (!isActuator && it.gid && byGid.has(it.gid)) {
+              for (const mIt of byGid.get(it.gid).rawItems) {
+                const sig = toMonitorSignal(mIt, it.gid);
+                if (sig) monitorSignals.push(sig);
+              }
+            }
+
+            steps.push({
+              itemNo: it.no,
+              groupId: it.gid || grpId || undefined,
+              ...(it.actType != null ? { actType: it.actType } : {}),
+              nameEn: tr.en,
+              nameRu: tr.ru,
+              udsServiceId: it.q.udsServiceId || defaultService,
+              localId: it.q.localId || null,
+              reqMsg: it.q.reqMsg || "",
+              ...(stopReqHex ? { stopReqHex } : {}),
+              ...(it.q.inputParam ? { inputParam: it.q.inputParam } : {}),
+              ...(monitorSignals.length > 0 ? { monitorSignals } : {}),
+            });
+          }
+        }
+      }
+
+      // If a Special Function has NO write/trigger actions (e.g., Readiness Test fid=17, IPT fid=4908),
+      // collect all its readable signals into a single read-only display table instead of fake Execute buttons.
+      if (!isActuator && steps.length === 0) {
+        const monitorSignals = [];
+        for (const { grpId, rawItems } of groups) {
+          for (const it of rawItems) {
+            const sig = toMonitorSignal(it, grpId);
+            if (sig) monitorSignals.push(sig);
+          }
+        }
+        if (monitorSignals.length > 0) {
+          const first = monitorSignals[0];
           steps.push({
-            itemNo: it.no,
-            groupId: it.gid || grpId || undefined,
-            ...(it.actType != null ? { actType: it.actType } : {}),
-            nameEn: tr.en,
-            nameRu: tr.ru,
-            udsServiceId: it.q.udsServiceId || defaultService,
-            localId: it.q.localId || null,
-            reqMsg: it.q.reqMsg || "",
-            ...(stopReqHex ? { stopReqHex } : {}),
+            itemNo: 1,
+            nameEn: "Read data",
+            nameRu: "Считать показания",
+            readOnly: true,
+            udsServiceId: first.udsServiceId,
+            localId: first.localId,
+            reqMsg: "",
+            monitorSignals,
           });
         }
       }
+
       return steps;
     }
 
@@ -480,7 +577,7 @@ function parseEcuExdf(entry) {
     for (const actFid of ["48", "60006"]) {
       const fAct = sblock.match(new RegExp(`<function fid="${actFid}">([\\s\\S]*?)<\\/function>`))?.[1] || "";
       if (!fAct) continue;
-      actuatorTests.push(...extractFunctionSteps(fAct, actFid === "60006" ? "0x2F" : "0x30"));
+      actuatorTests.push(...extractFunctionSteps(fAct, actFid === "60006" ? "0x2F" : "0x30", true));
     }
 
     const specialFunctions = [];

@@ -90,16 +90,25 @@ export interface CatalogSignalQuery {
   partNumber?: string | null;
 }
 
+interface RawMutInputParam {
+  bytePos: number;
+  byteLen: number;
+  options: Array<{ value: number; en?: string; ru?: string }>;
+}
+
 interface RawMutItem {
   itemNo: number;
   nameEn?: string;
   nameRu?: string;
+  readOnly?: boolean;
   udsServiceId?: string | null;
   localId?: string | null;
   reqMsg?: string;
   stopReqHex?: string;
   groupId?: string;
   actType?: number;
+  inputParam?: RawMutInputParam;
+  monitorSignals?: RawSignal[];
 }
 
 interface RawSpecialFunction {
@@ -148,11 +157,19 @@ interface RawProfile {
   specialFunctions?: RawSpecialFunction[];
 }
 
+export interface CatalogMutInputParam {
+  bytePos: number;
+  byteLen: number;
+  options: CatalogSignalEnum[];
+}
+
 export interface CatalogMutStep {
   id: string;
   itemNo: number;
   nameEn: string;
   nameRu: string;
+  /** True for read-only display functions (Readiness Test, IPT, Event Records). */
+  readOnly?: boolean;
   udsServiceId: number | null;
   localId: number | null;
   reqMsg: string;
@@ -160,6 +177,10 @@ export interface CatalogMutStep {
   stopReqHex?: string;
   groupId?: string;
   actType?: number;
+  /** MUT-III <param_list><type>18</type> mode/parameter selector (e.g., Mode1=32, Mode2=16, Mode3=8). */
+  inputParam?: CatalogMutInputParam;
+  /** Linked monitor table signals (<group gid="1880001">) read & displayed alongside this action. */
+  monitorSignals?: CatalogSignal[];
   /** Large 3B uploads from MUT (calibration / snapshot). */
   expectsBinaryUpload?: boolean;
 }
@@ -679,23 +700,41 @@ function projectMutStep(item: RawMutItem, skey: string, prefix: string, index = 
   const localId = parseHexByte(item.localId);
   const reqMsg = (item.reqMsg ?? "").replace(/\s+/g, "");
   // Drop menu-pointer rows from legacy exports that carry neither localId nor payload bytes.
-  if (localId == null && reqMsg.length === 0) return null;
+  if (!item.readOnly && localId == null && reqMsg.length === 0) return null;
   const nameEn = (item.nameEn || "").trim();
   const nameRu = (item.nameRu || nameEn).trim();
   if (nameEn === "NON" && nameRu === "NON") return null;
   const stopReqHex = (item.stopReqHex ?? "").replace(/\s+/g, "");
   const hexLen = reqMsg.replace(/[^0-9a-f]/gi, "").length;
+  const inputParam =
+    item.inputParam && item.inputParam.options?.length > 0
+      ? {
+          bytePos: item.inputParam.bytePos,
+          byteLen: item.inputParam.byteLen,
+          options: item.inputParam.options.map((opt) => ({
+            value: opt.value,
+            en: opt.en || String(opt.value),
+            ru: opt.ru || opt.en || String(opt.value),
+          })),
+        }
+      : undefined;
+  const monitorSignals = (item.monitorSignals ?? [])
+    .map((sig) => projectSignal(sig, `${skey}-${prefix}-m`, [0x01, 0x06, 0x09, 0x0a, 0x1a, 0x21, 0x22]))
+    .filter((sig): sig is CatalogSignal => sig != null);
   return {
     id: `${skey}-${prefix}-${item.itemNo}-${index}`,
     itemNo: item.itemNo,
     nameEn,
     nameRu,
+    ...(item.readOnly ? { readOnly: true } : {}),
     udsServiceId: service,
     localId,
     reqMsg,
     ...(stopReqHex ? { stopReqHex } : {}),
     ...(item.groupId ? { groupId: item.groupId } : {}),
     ...(item.actType != null ? { actType: item.actType } : {}),
+    ...(inputParam ? { inputParam } : {}),
+    ...(monitorSignals.length > 0 ? { monitorSignals } : {}),
     ...(service === 0x3b && hexLen > 128 ? { expectsBinaryUpload: true } : {}),
   };
 }
