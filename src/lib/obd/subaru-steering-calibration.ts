@@ -483,6 +483,10 @@ function actionPayloadResponseOk(raw: string, requestHex: string): boolean {
   return parsed.kind === "positive";
 }
 
+function isSubaruMutatingPayloadSid(sid: number): boolean {
+  return sid === 0x31 || sid === 0x2f || sid === 0x2e || sid === 0x14 || sid === 0x04;
+}
+
 export async function calibrateSubaruSteeringZero(elm: Elm327Client): Promise<SasCalibrationResult> {
   const steps: string[] = [];
   const beforeDeg = await readEpsSteeringAngleDeg(elm);
@@ -597,12 +601,18 @@ export async function executeSubaruUdsProcedure(
     }
 
     let saTried = false;
+    let targetAnyPositive = false;
+    let targetHadMutationPayload = false;
+    let targetMutationSucceeded = false;
+    let targetMutationFailed = false;
     try {
       for (const rawPayload of options.payloads) {
         const payloadHex = rawPayload.replace(/\s+/g, "").toUpperCase();
         if (!/^(?:[0-9A-F]{2})+$/.test(payloadHex)) continue;
         const label = payloadHex.replace(/(.{2})/g, "$1 ").trim();
         const sid = Number.parseInt(payloadHex.slice(0, 2), 16);
+        const isMutation = isSubaruMutatingPayloadSid(sid);
+        if (isMutation) targetHadMutationPayload = true;
         try {
           try {
             await elm.sendPayload("3E00", 1_000);
@@ -641,7 +651,8 @@ export async function executeSubaruUdsProcedure(
           }
 
           if (actionPayloadResponseOk(raw, payloadHex)) {
-            ok = true;
+            targetAnyPositive = true;
+            if (isMutation) targetMutationSucceeded = true;
             if (sid === 0x31 && payloadHex.startsWith("3101") && payloadHex.length >= 8) {
               const rid = payloadHex.slice(4, 8);
               try {
@@ -659,11 +670,14 @@ export async function executeSubaruUdsProcedure(
                 /* optional on some ECUs */
               }
             }
-            if (stopOnWrite && (sid === 0x31 || sid === 0x2f || sid === 0x2e || sid === 0x14 || sid === 0x04)) {
+            if (stopOnWrite && isMutation) {
               break;
             }
+          } else if (isMutation) {
+            targetMutationFailed = true;
           }
         } catch (e) {
+          if (isMutation) targetMutationFailed = true;
           steps.push(
             `${tTx}→${tRx}: Запрос ${label} → ошибка: ${e instanceof Error ? e.message : String(e)}`,
           );
@@ -674,7 +688,12 @@ export async function executeSubaruUdsProcedure(
       steps.push(`${tTx}→${tRx}: Сессия завершена (10 01)`);
     }
 
+    const targetOk = targetHadMutationPayload
+      ? targetMutationSucceeded && (stopOnWrite || !targetMutationFailed)
+      : targetAnyPositive;
+    if (targetOk) ok = true;
     if (ok) break;
+    if (targetHadMutationPayload && targetMutationSucceeded) break;
   }
 
   return {

@@ -124,6 +124,41 @@ describe("Subaru transport & procedure execution", () => {
     expect(result.decodedSummaries.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("fails a multi-payload write when a companion write succeeds but the main write is rejected", async () => {
+    const sent: string[] = [];
+    let activeTx = "";
+    const setCanHeader = vi.fn().mockImplementation(async (tx: number) => {
+      activeTx = tx.toString(16).toUpperCase();
+    });
+    const sendCommand = vi.fn().mockResolvedValue("OK");
+    const sendPayload = vi.fn().mockImplementation(async (payload: string) => {
+      const key = payload.replace(/\s+/g, "").toUpperCase();
+      sent.push(`${activeTx}:${key}`);
+      if (key === "2E1059A1") return "6E 10 59";
+      if (key === "2E1541FF") return "7F 2E 31";
+      if (key === "1003") return "50 03";
+      if (key === "1001") return "50 01";
+      return "7E 00";
+    });
+
+    const result = await executeSubaruUdsProcedure(
+      { setCanHeader, sendCommand, sendPayload } as unknown as Elm327Client,
+      {
+        txHex: "7E1",
+        rxHex: "7E9",
+        payloads: ["2E1059A1", "2E1541FF"],
+        stopOnWriteSuccess: false,
+        requireCgwFilterRemove: false,
+        autoSecurityAccess: false,
+      },
+    );
+
+    expect(result.success).toBe(false);
+    expect(sent).toContain("7A3:2E1059A1");
+    expect(sent).toContain("7A3:2E1541FF");
+    expect(sent.some((entry) => entry.startsWith("7E1:"))).toBe(false);
+  });
+
   it("requires the correct response ECU, service, identifier and data", () => {
     for (const raw of ["7E9 04 62 10 AE 01", "62 10 AB 01", "62 10 AE", "7F 22 78", "71 03 62 10 AE 00"]) {
       expect(decodeSubaruRead(raw, "2210AE", engine)).toBeNull();
