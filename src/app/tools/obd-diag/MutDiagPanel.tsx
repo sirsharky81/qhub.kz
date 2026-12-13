@@ -42,7 +42,6 @@ import {
   getMitsubishiProceduresForCatalogEcu,
   getMitsubishiProceduresForEcu,
   type MitsubishiServiceExecutionResult,
-  type MitsubishiServicePackageId,
   type MitsubishiServiceProcedure,
 } from "@/lib/obd/mitsubishi-service-procedures";
 
@@ -67,20 +66,6 @@ interface DtcText {
 
 const MAX_LIVE = 16;
 const MAX_POINTS = 48;
-
-const PACKAGE_ORDER: MitsubishiServicePackageId[] = [
-  "engine",
-  "transmission",
-  "brakes_chassis",
-  "meter_body",
-];
-
-const PACKAGE_LABEL: Record<MitsubishiServicePackageId, string> = {
-  engine: "Двигатель",
-  transmission: "Трансмиссия",
-  brakes_chassis: "Тормоза и шасси",
-  meter_body: "Приборка и кузов",
-};
 
 function addressKey(tx: string, rx: string): string {
   return `${tx.toUpperCase()}-${rx.toUpperCase()}`;
@@ -160,7 +145,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
   const [mutSpecial, setMutSpecial] = useState<CatalogMutFunctionGroup[]>([]);
   const [mutWorkspace, setMutWorkspace] = useState<"live" | "actuator" | "special">("live");
   const [mutResult, setMutResult] = useState<MitsubishiCatalogMutExecutionResult | null>(null);
-  const [serviceTab, setServiceTab] = useState<"special" | "actuator" | "procedures" | "coding">("special");
+  const [serviceTab, setServiceTab] = useState<"special" | "actuator" | "coding">("special");
   const [serviceEcuKey, setServiceEcuKey] = useState<number | null>(null);
   const [serviceMutSkey, setServiceMutSkey] = useState<string | null>(null);
   const [serviceMutNote, setServiceMutNote] = useState<string | null>(null);
@@ -208,12 +193,6 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         : [],
     [selected, selectedSkey],
   );
-  const vehicleProcedures = useMemo(() => {
-    if (!vehicle) return [];
-    return vehicle.ecus
-      .map((ecu) => ({ ecu, procedures: getMitsubishiProceduresForCatalogEcu(ecu) }))
-      .filter((group) => group.procedures.length > 0);
-  }, [vehicle]);
 
   const visibleSignals = useMemo(() => {
     const query = signalQuery.trim().toLowerCase();
@@ -673,9 +652,15 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     const initial =
       (selectedKey != null ? vehicle.ecus.find((e) => e.sysKey === selectedKey) : null) ??
       vehicle.ecus[0];
-    if (initial) {
-      void loadServiceEcuFunctions(initial);
-    }
+    if (!initial) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void loadServiceEcuFunctions(initial);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, vehicle, serviceEcuKey, selectedKey]);
 
   const filteredServiceActuators = useMemo(() => {
@@ -699,13 +684,38 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       .filter((group) => group.steps.length > 0);
   }, [serviceMutSpecial, serviceSearch]);
 
+  const serviceEcuProcedures = useMemo(() => {
+    if (!serviceEcu) return [];
+    const bySkey = serviceMutSkey
+      ? getMitsubishiProceduresForEcu({
+          skey: serviceMutSkey,
+          txCanId: serviceEcu.txCanId,
+          rxCanId: serviceEcu.rxCanId,
+        })
+      : [];
+    return bySkey.length > 0 ? bySkey : getMitsubishiProceduresForCatalogEcu(serviceEcu);
+  }, [serviceEcu, serviceMutSkey]);
+
+  const serviceEcuSpecialProcs = useMemo(
+    () => serviceEcuProcedures.filter((proc) => proc.kind !== "actuator"),
+    [serviceEcuProcedures],
+  );
+  const serviceEcuActuatorProcs = useMemo(
+    () => serviceEcuProcedures.filter((proc) => proc.kind === "actuator"),
+    [serviceEcuProcedures],
+  );
+
   const serviceSpecialCount = useMemo(
-    () => serviceMutSpecial.reduce((sum, g) => sum + g.steps.length, 0),
-    [serviceMutSpecial],
+    () =>
+      serviceEcuSpecialProcs.length +
+      serviceMutSpecial.reduce((sum, g) => sum + g.steps.length, 0),
+    [serviceEcuSpecialProcs, serviceMutSpecial],
   );
   const serviceActuatorCount = useMemo(
-    () => serviceMutActuators.filter((step) => step.actType !== 2 && step.actType !== 4).length,
-    [serviceMutActuators],
+    () =>
+      serviceEcuActuatorProcs.length +
+      serviceMutActuators.filter((step) => step.actType !== 2 && step.actType !== 4).length,
+    [serviceEcuActuatorProcs, serviceMutActuators],
   );
   const codingEcus = useMemo(
     () => (vehicle?.ecus ?? []).filter((ecu) => ecu.coding != null),
@@ -1472,29 +1482,20 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
           <button
             type="button"
             onClick={() => setServiceTab("special")}
-            className={`min-w-[6rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+            className={`min-w-[6.5rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
               serviceTab === "special" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
             }`}
           >
-            Special Functions{serviceSpecialCount > 0 ? ` (${serviceSpecialCount})` : ""}
+            Special Function{serviceSpecialCount > 0 ? ` (${serviceSpecialCount})` : ""}
           </button>
           <button
             type="button"
             onClick={() => setServiceTab("actuator")}
-            className={`min-w-[6rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+            className={`min-w-[6.5rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
               serviceTab === "actuator" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
             }`}
           >
-            Actuator Tests{serviceActuatorCount > 0 ? ` (${serviceActuatorCount})` : ""}
-          </button>
-          <button
-            type="button"
-            onClick={() => setServiceTab("procedures")}
-            className={`min-w-[6rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
-              serviceTab === "procedures" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
-            }`}
-          >
-            Сбросы MMC{vehicleProcedures.length > 0 ? ` (${vehicleProcedures.reduce((n, g) => n + g.procedures.length, 0)})` : ""}
+            Actuator Test{serviceActuatorCount > 0 ? ` (${serviceActuatorCount})` : ""}
           </button>
           <button
             type="button"
@@ -1551,20 +1552,45 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
           </div>
         ) : null}
 
-        {/* TAB 1: Special Functions (MUT-III fid=*08) */}
+        {/* TAB 1: Special Function (MUT-III: calibrations, resets, learnings, fid=*08 / 60000 / 60001) */}
         {serviceTab === "special" ? (
           <div className="space-y-2.5">
+            {serviceEcu && serviceEcuSpecialProcs.length > 0 ? (
+              <div className="space-y-2 rounded-lg border border-amber-300/80 bg-amber-50/40 p-2.5">
+                <div className="text-[11px] font-semibold text-amber-950">
+                  Пошаговые процедуры с проверкой ({serviceEcuSpecialProcs.length})
+                </div>
+                <div className="space-y-2">
+                  {serviceEcuSpecialProcs
+                    .filter(
+                      (proc) =>
+                        !serviceSearch.trim() ||
+                        `${proc.nameRu} ${proc.nameEn} ${proc.fid}`
+                          .toLowerCase()
+                          .includes(serviceSearch.trim().toLowerCase()),
+                    )
+                    .map((proc) => (
+                      <ServiceProcedureCard
+                        key={proc.id}
+                        proc={proc}
+                        disabled={phase !== "vehicle" || busy}
+                        onRun={() => void runServiceProcedure(proc, serviceEcu)}
+                      />
+                    ))}
+                </div>
+              </div>
+            ) : null}
             {serviceMutLoading ? (
-              <p className="text-xs text-gray-500">Загрузка Special Functions блока…</p>
+              <p className="text-xs text-gray-500">Загрузка Special Function блока…</p>
             ) : !serviceEcu ? (
               <p className="text-xs text-gray-500">Выберите автомобиль и блок управления.</p>
-            ) : filteredServiceSpecial.length === 0 ? (
+            ) : filteredServiceSpecial.length === 0 && serviceEcuSpecialProcs.length === 0 ? (
               <p className="text-xs text-gray-500">
                 {serviceSearch.trim()
                   ? "По запросу ничего не найдено."
-                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Special Functions.`}
+                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Special Function.`}
               </p>
-            ) : (
+            ) : filteredServiceSpecial.length > 0 ? (
               <div className="max-h-[28rem] space-y-2.5 overflow-y-auto pr-0.5">
                 {filteredServiceSpecial.map((group) => (
                   <div key={group.fid} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
@@ -1597,27 +1623,44 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                   </div>
                 ))}
               </div>
-            )}
+            ) : null}
           </div>
         ) : null}
 
-        {/* TAB 2: Actuator Tests (MUT-III fid=48 KWP / fid=60006 UDS 0x2F) */}
+        {/* TAB 2: Actuator Test (MUT-III fid=48 KWP / fid=60006 UDS 0x2F) */}
         {serviceTab === "actuator" ? (
           <div className="space-y-2">
             <p className="text-[11px] text-gray-600">
               Исполнитель удерживается с TesterPresent (3E 00) до нажатия «Стоп» (автостоп 15 с).
             </p>
+            {serviceEcu && serviceEcuActuatorProcs.length > 0 ? (
+              <div className="space-y-2 rounded-lg border border-amber-300/80 bg-amber-50/40 p-2.5">
+                <div className="text-[11px] font-semibold text-amber-950">
+                  Пошаговые тесты с проверкой ({serviceEcuActuatorProcs.length})
+                </div>
+                <div className="space-y-2">
+                  {serviceEcuActuatorProcs.map((proc) => (
+                    <ServiceProcedureCard
+                      key={proc.id}
+                      proc={proc}
+                      disabled={phase !== "vehicle" || busy}
+                      onRun={() => void runServiceProcedure(proc, serviceEcu)}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : null}
             {serviceMutLoading ? (
-              <p className="text-xs text-gray-500">Загрузка Actuator Tests блока…</p>
+              <p className="text-xs text-gray-500">Загрузка Actuator Test блока…</p>
             ) : !serviceEcu ? (
               <p className="text-xs text-gray-500">Выберите автомобиль и блок управления.</p>
-            ) : filteredServiceActuators.length === 0 ? (
+            ) : filteredServiceActuators.length === 0 && serviceEcuActuatorProcs.length === 0 ? (
               <p className="text-xs text-gray-500">
                 {serviceSearch.trim()
                   ? "По запросу ничего не найдено."
-                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Actuator Tests.`}
+                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Actuator Test.`}
               </p>
-            ) : (
+            ) : filteredServiceActuators.length > 0 ? (
               <ul className="max-h-[28rem] space-y-2 overflow-y-auto pr-0.5">
                 {filteredServiceActuators.map((step) => {
                   const isRunningThis = activeActuatorId === step.id;
@@ -1655,47 +1698,6 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                   );
                 })}
               </ul>
-            )}
-          </div>
-        ) : null}
-
-        {/* TAB 3: Verified MMC Service Procedures (Reset / Calibration / Learning) */}
-        {serviceTab === "procedures" ? (
-          <div className="space-y-3">
-            {vehicle && vehicleProcedures.length === 0 ? (
-              <p className="text-xs text-gray-500">
-                Для выбранного автомобиля нет преднастроенных сбросов. Проверьте вкладку «Special Functions» — там доступны все функции MUT-III по блокам.
-              </p>
-            ) : null}
-            {vehicleProcedures.length > 0 ? (
-              <div className="flex flex-col gap-3">
-                {vehicleProcedures.map(({ ecu, procedures }) => (
-                  <article key={ecu.sysKey} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <h4 className="text-sm font-semibold text-gray-900">{ecu.nameRu}</h4>
-                    </div>
-                    <div className="mt-2 space-y-3">
-                      {groupServiceProcedures(procedures).map((group) => (
-                        <div key={group.id}>
-                          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-gray-500">
-                            {group.label}
-                          </div>
-                          <div className="space-y-2">
-                            {group.procedures.map((proc) => (
-                              <ServiceProcedureCard
-                                key={proc.id}
-                                proc={proc}
-                                disabled={phase !== "vehicle" || busy}
-                                onRun={() => void runServiceProcedure(proc, ecu)}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </article>
-                ))}
-              </div>
             ) : null}
           </div>
         ) : null}
@@ -2156,20 +2158,6 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       )}
     </section>
   );
-}
-
-function groupServiceProcedures(procedures: MitsubishiServiceProcedure[]) {
-  const groups = new Map<MitsubishiServicePackageId, MitsubishiServiceProcedure[]>();
-  for (const proc of procedures) {
-    const list = groups.get(proc.packageId) ?? [];
-    list.push(proc);
-    groups.set(proc.packageId, list);
-  }
-  return PACKAGE_ORDER.filter((id) => groups.has(id)).map((id) => ({
-    id,
-    label: PACKAGE_LABEL[id],
-    procedures: groups.get(id)!,
-  }));
 }
 
 function ServiceProcedureCard({
