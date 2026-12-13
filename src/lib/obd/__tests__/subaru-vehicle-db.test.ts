@@ -75,20 +75,24 @@ describe("NA SSM4 vehicle database", () => {
   it("does not infer a profile from a partial, malformed or unsupported VIN", () => {
     for (const value of [
       undefined, null, "", outback.slice(0, 16), outback + "9", outback.replace("ANC", "AIQ"),
-      vin("4S4BT", "T"), vin("4S4BT", "L"), vin("JF1ZD", "M"), vin("JF1VA"),
+      vin("4S4BT", "T"), vin("JF1ZD", "M"), vin("JF1VA"),
       vin("JF1VB", "M"), vin("JF2GTH"), vin("JF2SL", "R"), vin("4S4BS"), vin("JH4BT"),
-      vin("JF1BT"), vin("JF2SZ"), vin("4S4WX"),
+      vin("JF2SZ"), vin("4S4WX"),
     ]) {
       expect(subaruDbBlocks(value)).toBeNull();
       expect(subaruDbBlock(value, "EGI")).toBeUndefined();
     }
   });
 
-  it("resolves model + modelYear profiles up to 2025 MY (Outback, Forester, Crosstrek, WRX, BRZ)", () => {
+  it("resolves model + modelYear profiles up to 2025 MY and EU/15-20MY profiles", () => {
     expect(subaruDbBlocks(null, { vehicleId: "bt-outback-sgp", modelYear: 2022 })).toHaveLength(37);
     expect(subaruDbBlocks(null, { vehicleId: "bt-outback-sgp", modelYear: 2024 })).toHaveLength(38);
     expect(subaruDbBlocks(null, { vehicleId: "bt-outback-sgp", modelYear: 2025 })).toHaveLength(38);
     expect(subaruDbBlock(null, "MC", { vehicleId: "bt-outback-sgp", modelYear: 2025 })?.targets[0]?.txHex).toBe("785");
-    expect(subaruDbBlocks(vin("JF1BT", "R"), { vehicleId: "bt-outback-sgp", modelYear: 2024 })).toHaveLength(38);
+    // EU 2024 Outback (JF1BT) now resolves its own 40-block EU SSM4 profile
+    expect(subaruDbBlocks(vin("JF1BT", "R"), { vehicleId: "bt-outback-sgp", modelYear: 2024 })).toHaveLength(40);
+    // NA 2020 Outback (4S4BT L) and 2018 Outback (4S4BS J) now resolve directly from NA SSM4 XML
+    expect(subaruDbBlocks(vin("4S4BT", "L"))).toHaveLength(37);
+    expect(subaruDbBlocks(vin("4S4BS", "J"))?.length).toBeGreaterThanOrEqual(20);
   });
 });

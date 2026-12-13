@@ -5,8 +5,8 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QHubBrandLink from "@/components/QHubBrandLink";
 import { initPdfWorker } from "@/app/tools/_pdf-shared/pdfWorker";
-import { manualHref } from "@/lib/subaru-manual/links";
-import { outlineSpans, rankDtcHits, readingSpan, refHotspots, resolveManualTarget, searchManual, spanContaining } from "@/lib/subaru-manual/match";
+import { manualHref, type ManualProcedureKind } from "@/lib/subaru-manual/links";
+import { outlineSpans, rankDtcHits, rankProcedureHits, readingSpan, refHotspots, resolveManualTarget, searchManual, spanContaining } from "@/lib/subaru-manual/match";
 import type { ManualIndex, ManualIndexStatus, OutlineNode, PageSpan, PdfRect, SectionRecord } from "@/lib/subaru-manual/types";
 
 type DomBox = { left: number; top: number; width: number; height: number };
@@ -482,12 +482,17 @@ function ChapterView({
 export function SubaruManualClient() {
   const searchParams = useSearchParams();
   const dtcParam = (searchParams.get("dtc") || "").toUpperCase();
+  const procedureParam = (searchParams.get("procedure") || "").trim();
+  const rawKind = searchParams.get("kind");
+  const kindParam: ManualProcedureKind | null =
+    rawKind === "work-support" || rawKind === "active-test" || rawKind === "cancel-code" ? rawKind : null;
   const moduleParam = searchParams.get("module");
   const vinParam = searchParams.get("vin");
 
   const [status, setStatus] = useState<ManualIndexStatus | null>(null);
   const [index, setIndex] = useState<ManualIndex | null>(null);
   const [headerSections, setHeaderSections] = useState<SectionRecord[]>([]);
+  const [headersLoaded, setHeadersLoaded] = useState(false);
   const [headerNote, setHeaderNote] = useState("");
   const [query, setQuery] = useState("");
   const [tocOpen, setTocOpen] = useState(false);
@@ -608,6 +613,7 @@ export function SubaruManualClient() {
         }
         return next;
       });
+      setHeadersLoaded(true);
       if (body.status === "building") {
         setHeaderNote(body.total ? `Разделы ${body.scanned ?? 0}/${body.total}` : "Читаю разделы мануала");
         timer = window.setTimeout(() => void pull(), 3000);
@@ -679,9 +685,28 @@ export function SubaruManualClient() {
 
   useEffect(() => {
     if (!viewIndex || jumpedRef.current) return;
+    if (procedureParam && !dtcParam && !headersLoaded) return;
     if (dtcParam) {
       const hits = rankDtcHits(viewIndex.dtcs, { code: dtcParam, module: moduleParam, vin: vinParam });
       if (hits[0]) openPlace(hits[0].page);
+    } else if (procedureParam) {
+      const hits = rankProcedureHits(viewIndex, {
+        procedure: procedureParam,
+        kind: kindParam,
+        module: moduleParam,
+        vin: vinParam,
+      });
+      if (hits[0]) {
+        if (hits[0].kind === "outline") {
+          const chapter = spanContaining(spans, hits[0].page) ?? { start: hits[0].page, end: hits[0].page, title: hits[0].title };
+          show(chapter, hits[0].page);
+        } else {
+          openPlace(hits[0].page);
+        }
+      } else {
+        const chapter = spanContaining(spans, 1) ?? { start: 1, end: 1, title: "" };
+        show(chapter, 1);
+      }
     } else {
       const requested = Number(searchParams.get("page") || "1");
       const page = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 1;
@@ -689,7 +714,7 @@ export function SubaruManualClient() {
       show(chapter, page);
     }
     jumpedRef.current = true;
-  }, [viewIndex, spans, dtcParam, moduleParam, vinParam, searchParams, openPlace, show]);
+  }, [viewIndex, spans, dtcParam, procedureParam, kindParam, headersLoaded, moduleParam, vinParam, searchParams, openPlace, show]);
 
   useEffect(() => {
     if (!viewIndex) return;
@@ -730,6 +755,16 @@ export function SubaruManualClient() {
     if (!viewIndex || !dtcParam) return [];
     return rankDtcHits(viewIndex.dtcs, { code: dtcParam, module: moduleParam, vin: vinParam });
   }, [viewIndex, dtcParam, moduleParam, vinParam]);
+
+  const procedureHits = useMemo(() => {
+    if (!viewIndex || !procedureParam || dtcParam) return [];
+    return rankProcedureHits(viewIndex, {
+      procedure: procedureParam,
+      kind: kindParam,
+      module: moduleParam,
+      vin: vinParam,
+    });
+  }, [viewIndex, procedureParam, dtcParam, kindParam, moduleParam, vinParam]);
 
   const results = useMemo(() => (viewIndex ? searchManual(viewIndex, query) : []), [viewIndex, query]);
 
@@ -880,6 +915,40 @@ export function SubaruManualClient() {
                       >
                         <span className="font-semibold">{hit.chapter}</span>
                         <span className="mt-0.5 block">{hit.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {!dtcParam && procedureParam ? (
+              <div className="border-b border-emerald-100 bg-emerald-50 px-3 py-2">
+                <div className="text-xs font-semibold text-emerald-950">
+                  Процедура: {procedureParam}
+                  {moduleParam ? ` · блок ${moduleParam}` : ""}
+                </div>
+                {procedureHits.length === 0 ? (
+                  <p className="mt-1 text-[11px] text-emerald-900">
+                    В указателе мануала не найден точный раздел для этой процедуры. Используйте поиск слева.
+                  </p>
+                ) : (
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {procedureHits.slice(0, 6).map((hit) => (
+                      <button
+                        key={`${hit.kind}-${hit.page}-${hit.title}`}
+                        type="button"
+                        onClick={() => (hit.kind === "outline" ? goTo(hit.page) : openPlace(hit.page))}
+                        className={`rounded-md border px-2 py-1 text-left text-[11px] ${
+                          hit.page === page
+                            ? "border-emerald-700 bg-emerald-700 text-white"
+                            : "border-emerald-200 bg-white text-emerald-950 hover:bg-emerald-100/60"
+                        }`}
+                      >
+                        <span className="font-semibold">{hit.subtitle || hit.title}</span>
+                        <span className="mt-0.5 block">
+                          {hit.title} · стр. {hit.page}
+                        </span>
                       </button>
                     ))}
                   </div>

@@ -10,6 +10,7 @@ const labels: Record<string, string> = {
   InspectionResultsIdlingData: "Холостой ход",
   SimpleRoughnessMonitor: "Неравномерность работы двигателя",
   SimpleRoughnessMonitorCM: "Неравномерность по цилиндрам",
+  "Service Manual": "Сервисный мануал (EyeSight)",
 };
 
 /** Filters only: no signals, requests or ECU capabilities are created here. */
@@ -21,8 +22,8 @@ export function subaruPidGroups(
 ) {
   const db = subaruDbBlock(vin, system.abbr, context);
   const prefix = db ? (db.dtm.length === 1 ? db.dtm[0] : undefined) : system.ssmDtmId;
-  const groups = prefix === 12002 && system.abbr === "EGI" ? lists[12002]
-    : prefix === 12022 && system.abbr === "TM" ? lists[12022] : null;
+  const allLists = lists as Record<string, Record<string, string[]>>;
+  const groups = prefix != null ? allLists[String(prefix)] ?? null : null;
   if (!groups || !signals.length) return [];
 
   const fields = new Map<string, Ssm4SignalDef | null>();

@@ -1,5 +1,9 @@
+export type ManualProcedureKind = "work-support" | "active-test" | "cancel-code";
+
 export function manualHref(options?: {
   dtc?: string | null;
+  procedure?: string | null;
+  kind?: ManualProcedureKind | null;
   module?: string | null;
   vin?: string | null;
   page?: number | null;
@@ -7,6 +11,9 @@ export function manualHref(options?: {
   const params = new URLSearchParams();
   const code = options?.dtc?.trim().toUpperCase();
   if (code) params.set("dtc", code);
+  const procedure = options?.procedure?.trim();
+  if (procedure) params.set("procedure", procedure);
+  if (options?.kind) params.set("kind", options.kind);
   const moduleId = options?.module?.trim();
   if (moduleId) params.set("module", moduleId);
   const vin = options?.vin?.trim().toUpperCase();

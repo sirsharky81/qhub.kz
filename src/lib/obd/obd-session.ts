@@ -554,12 +554,15 @@ export class ObdBleSession {
   /**
    * Executes a Subaru calibration, adaptation, or reset routine from `SUBARU_SERVICE_ACTIONS`.
    */
-  async runSubaruServiceAction(actionId: SubaruServiceActionId): Promise<SasCalibrationResult> {
+  async runSubaruServiceAction(
+    actionId: SubaruServiceActionId,
+    targetOverride?: { txHex?: string; rxHex?: string; nTaHex?: string },
+  ): Promise<SubaruUdsProcedureResult> {
     this.requireAdapter();
     await this.waitLeave();
     if (this.elm!.isMonitoring) await this.elm!.stopMonitor();
     await this.ensureUdsProfile("6");
-    return executeSubaruServiceAction(this.elm!, actionId);
+    return executeSubaruServiceAction(this.elm!, actionId, targetOverride);
   }
 
   /**
@@ -588,6 +591,7 @@ export class ObdBleSession {
     nTaHex?: string;
     payloads: readonly string[];
     stopOnWriteSuccess?: boolean;
+    requireAllWrites?: boolean;
     requireCgwFilterRemove?: boolean;
     autoSecurityAccess?: boolean;
     preferEcuKinds?: readonly number[];

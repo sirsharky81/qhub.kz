@@ -29,6 +29,7 @@ const MODULE_CHAPTER_HINTS: Record<string, readonly string[]> = {
   TPM: ["TIRE PRESSURE"],
   ES: ["EYESIGHT (DIAGNOSTICS)", "EYESIGHT ASSIST"],
   ES2: ["EYESIGHT (DIAGNOSTICS)"],
+  MC: ["WIDE ANGLE MONO CAMERA", "EYESIGHT"],
   RVDR: ["BLIND SPOT"],
   RVDL: ["BLIND SPOT"],
   FCRR: ["EYESIGHT (DIAGNOSTICS)"],
@@ -63,6 +64,11 @@ const MODULE_CHAPTER_HINTS: Record<string, readonly string[]> = {
   TLM2: ["TELEMATICS"],
   LRS: ["LAN SYSTEM"],
   ISS: ["IMMOBILIZER"],
+  PWD: ["POWER WINDOW"],
+  PWP: ["POWER WINDOW"],
+  PWRR: ["POWER WINDOW"],
+  PWRL: ["POWER WINDOW"],
+  PWS: ["POWER WINDOW"],
 };
 
 const HEADER_MARK = " > ";
@@ -646,6 +652,212 @@ export function rankDtcHits(
     .map((hit) => ({ hit, score: scoreDtc(hit, hints, family) }))
     .sort((a, b) => b.score - a.score || a.hit.page - b.hit.page)
     .map((entry) => entry.hit);
+}
+
+interface ProcedureRule {
+  match: RegExp;
+  modules?: readonly string[];
+  chapterHints: readonly string[];
+  sectionHints: readonly string[];
+}
+
+/**
+ * Curated SSM4 Work Support / Active Test -> Subaru Service Manual section rules.
+ * Keeps links resilient across manual PDFs without hardcoding page numbers.
+ */
+const PROCEDURE_RULES: readonly ProcedureRule[] = [
+  {
+    match: /\b(?:AT\s+learning|Clear\s+AT\s+learning|learning\s+mode|learning\s+value)\b/i,
+    modules: ["TM", "TM2", "SBW"],
+    chapterHints: ["TRANSMISSION (DIAGNOSTICS)", "CONTINUOUSLY VARIABLE TRANSMISSION"],
+    sectionHints: ["LEARNING CONTROL", "WORK SUPPORT"],
+  },
+  {
+    match: /\bAWD\s*ON\/OFF\b/i,
+    modules: ["TM", "TM2"],
+    chapterHints: ["CONTINUOUSLY VARIABLE TRANSMISSION", "TRANSMISSION (DIAGNOSTICS)"],
+    sectionHints: ["AWD ON/OFF SWITCHING MODE"],
+  },
+  {
+    match: /\b(?:Clear\s+Memory|Clear\s+Learning\s+Value|EGR\s+Dirt\s+Learning)\b/i,
+    modules: ["EGI", "PTM"],
+    chapterHints: ["COMMON (DIAGNOSTICS)", "ENGINE (DIAGNOSTICS)"],
+    sectionHints: ["CLEAR MEMORY", "WORK SUPPORT"],
+  },
+  {
+    match: /\b(?:Air\s+Bleeding|Forced\s+Pressor)\b/i,
+    modules: ["BC", "EBB"],
+    chapterHints: ["BRAKE", "BRAKE CONTROL (DIAGNOSTICS)", "ELECTRIC BRAKE BOOSTER"],
+    sectionHints: ["AIR BLEEDING", "WORK SUPPORT"],
+  },
+  {
+    match: /\b(?:Brake\s+Maintenance|Compulsion\s+Release|VSC\(VDC\)\s*Centering|Zero\s+setting|Midpoint|VDC\s+Check|ABS\s+Sequence)\b/i,
+    modules: ["BC", "EBB"],
+    chapterHints: ["BRAKE CONTROL (DIAGNOSTICS)", "ELECTRIC BRAKE BOOSTER"],
+    sectionHints: ["WORK SUPPORT"],
+  },
+  {
+    match: /\b(?:Optical\s+Axis|Stereo|Camera|Adjustment|Target|All\s+Initialization|Clear\s+adjustment)\b/i,
+    modules: ["ES", "ES2", "MC", "FSC"],
+    chapterHints: ["EYESIGHT", "WIDE ANGLE MONO CAMERA"],
+    sectionHints: ["STEREO ADJUSTMENT", "STEREO CAMERA ADJUSTMENT", "WORK SUPPORT"],
+  },
+  {
+    match: /\b(?:Headlight|Leveler|Aiming|Optical)\b/i,
+    modules: ["LT", "LT2"],
+    chapterHints: ["LIGHTING SYSTEM", "HEADLIGHT"],
+    sectionHints: ["AUTO HEADLIGHT LEVELER SYSTEM", "WORK SUPPORT"],
+  },
+  {
+    match: /\b(?:Rezero|Occupant|ODS)\b/i,
+    modules: ["AB", "ODS"],
+    chapterHints: ["AIRBAG(DIAGNOSTICS)", "AIRBAG SYSTEM"],
+    sectionHints: ["REZERO", "WORK SUPPORT"],
+  },
+];
+
+function transmissionFromEngine(family: "H4DO" | "H4DOTC" | null): "TR580" | "TR690" | null {
+  if (family === "H4DO") return "TR580";
+  if (family === "H4DOTC") return "TR690";
+  return null;
+}
+
+function procedureTokens(text: string): string[] {
+  const stop = new Set(["mode", "value", "system", "control", "check", "test", "clear", "reset", "of", "the", "and", "for", "on", "off"]);
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter((t) => t.length >= 3 && !stop.has(t));
+}
+
+export function rankProcedureHits(
+  index: Pick<ManualIndex, "sections" | "outline">,
+  query: {
+    procedure: string;
+    kind?: "work-support" | "active-test" | "cancel-code" | null;
+    module?: string | null;
+    vin?: string | null;
+  },
+  limit = 12,
+): SearchHit[] {
+  const proc = query.procedure.trim();
+  const mod = query.module?.trim().toUpperCase() ?? "";
+  const kind = query.kind ?? "work-support";
+  const moduleHints = MODULE_CHAPTER_HINTS[mod] ?? [];
+  const family = engineFamilyFromVin(query.vin);
+  const trans = transmissionFromEngine(family);
+  const tokens = procedureTokens(proc);
+
+  const matchedRule = PROCEDURE_RULES.find(
+    (rule) => (!rule.modules || !mod || rule.modules.includes(mod)) && rule.match.test(proc),
+  );
+
+  const scored: Array<{ hit: SearchHit; score: number }> = [];
+
+  for (const sec of index.sections) {
+    const chUp = sec.chapter.toUpperCase();
+    const secUp = sec.section.toUpperCase();
+    let score = 0;
+
+    // 1. Curated rule match (exact target section ranks above generic Work Support)
+    if (matchedRule) {
+      const chMatch = matchedRule.chapterHints.some((h) => chUp.includes(h));
+      const secMatchIdx = matchedRule.sectionHints.findIndex((h) => secUp.includes(h));
+      if (chMatch && secMatchIdx === 0) {
+        score += 500;
+      } else if (chMatch && secMatchIdx > 0) {
+        score += 240 - secMatchIdx * 20;
+      } else if (secMatchIdx === 0) {
+        score += 180;
+      }
+    }
+
+    // 2. Module diagnostic chapter match
+    const inModuleChapter = moduleHints.some((h) => chUp.includes(h));
+    if (inModuleChapter) {
+      score += 80;
+      if (kind === "active-test" && secUp.includes("ACTIVE TEST")) score += 160;
+      else if (kind === "work-support" && secUp.includes("WORK SUPPORT")) score += 160;
+      else if (kind === "cancel-code" && (secUp.includes("CANCEL") || secUp.includes("WORK SUPPORT"))) score += 140;
+      else if (secUp.includes("SUBARU SELECT MONITOR")) score += 60;
+      else if (secUp.includes("BASIC DIAGNOSTIC PROCEDURE")) score += 30;
+    }
+
+    // 3. Direct token overlap with procedure name
+    if (tokens.length > 0) {
+      let tokenHits = 0;
+      for (const t of tokens) {
+        if (secUp.includes(t.toUpperCase())) tokenHits++;
+      }
+      if (tokenHits > 0) {
+        score += tokenHits * 35 + (inModuleChapter ? 40 : 0);
+      }
+    }
+
+    // 4. Prefer parent section over sub-heading (e.g. "Work Support" before "Work Support > OPERATION")
+    if (score > 0 && !sec.section.includes(" > ")) score += 8;
+
+    // 5. Engine / CVT variant alignment by VIN
+    if (score > 0 && family) {
+      const chEng = chapterEngine(sec.chapter);
+      if (chEng === family) score += 35;
+      else if (chEng && chEng !== family) score -= 25;
+      if (trans && chUp.includes(trans)) score += 30;
+      else if (trans && (chUp.includes("TR580") || chUp.includes("TR690")) && !chUp.includes(trans)) score -= 20;
+    }
+
+    // 6. Last-resort COMMON > Work Support fallback
+    if (score === 0 && chUp.includes("COMMON (DIAGNOSTICS)") && secUp.includes("WORK SUPPORT")) {
+      score = 10;
+    }
+
+    if (score > 0) {
+      scored.push({
+        score,
+        hit: {
+          kind: "section",
+          title: sec.section,
+          subtitle: sec.chapter,
+          page: sec.page,
+        },
+      });
+    }
+  }
+
+  // Also check outline top-level chapters as fallback if no sections matched (e.g. before headers finish)
+  if (scored.length === 0 && moduleHints.length > 0) {
+    for (const node of flattenOutline(index.outline)) {
+      if (!node.page) continue;
+      const tUp = node.title.toUpperCase();
+      if (moduleHints.some((h) => tUp.includes(h))) {
+        let score = 50;
+        const chEng = chapterEngine(node.title);
+        if (family && chEng === family) score += 35;
+        scored.push({
+          score,
+          hit: {
+            kind: "outline",
+            title: node.title,
+            subtitle: node.crumbs.join(" · "),
+            page: node.page,
+          },
+        });
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.hit.page - b.hit.page);
+  const seen = new Set<string>();
+  const out: SearchHit[] = [];
+  for (const { hit } of scored) {
+    const key = `${hit.page}|${normalizeManualKey(hit.title)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(hit);
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 export function searchManual(

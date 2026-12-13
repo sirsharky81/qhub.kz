@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { manualHref } from "@/lib/subaru-manual/links";
 import {
   engineFamilyFromVin,
   extractDtcProcedures,
@@ -7,6 +8,7 @@ import {
   headerFromOcr,
   outlineSpans,
   rankDtcHits,
+  rankProcedureHits,
   readingSpan,
   refHotspots,
   resolveManualTarget,
@@ -284,5 +286,65 @@ describe("subaru manual DTC procedures", () => {
     );
     expect(hits[0]?.kind).toBe("dtc");
     expect(hits[0]?.page).toBe(5997);
+  });
+
+  it("links Work Support & Active Test procedures to exact Subaru Manual sections (AT learning, AWD, Brake, Engine, EyeSight)", () => {
+    const manualSections: SectionRecord[] = [
+      { chapter: "BRAKE", section: "Air Bleeding", page: 2235 },
+      { chapter: "CONTINUOUSLY VARIABLE TRANSMISSION(TR580)", section: "AWD ON/OFF Switching Mode", page: 2343 },
+      { chapter: "CONTINUOUSLY VARIABLE TRANSMISSION(TR690)", section: "AWD ON/OFF Switching Mode", page: 2665 },
+      { chapter: "EyeSight", section: "Stereo Adjustment, Inspection.", page: 4288 },
+      { chapter: "ENGINE (DIAGNOSTICS)(H4DO)", section: "Work Support OPERATION", page: 5001 },
+      { chapter: "ENGINE (DIAGNOSTICS)(H4DOTC)", section: "Work Support OPERATION", page: 6288 },
+      { chapter: "TRANSMISSION (DIAGNOSTICS)", section: "Learning Control PROCEDURE Refer to CONTINUOUSLY VARIABLE TRANSMISSION", page: 7340 },
+      { chapter: "BRAKE CONTROL (DIAGNOSTICS)", section: "Work Support", page: 8380 },
+      { chapter: "AIR CONDITIONER(DIAGNOSTICS)", section: "Active Test", page: 8812 },
+      { chapter: "AIR CONDITIONER(DIAGNOSTICS)", section: "Work Support", page: 8817 },
+      { chapter: "EyeSight (DIAGNOSTICS)", section: "work Support", page: 9433 },
+      { chapter: "COMMON (DIAGNOSTICS)", section: "Clear memory", page: 11235 },
+      { chapter: "COMMON (DIAGNOSTICS)", section: "Work Support", page: 11241 },
+    ];
+    const idx = { sections: manualSections, outline: OUTLINE };
+
+    // AT learning -> TRANSMISSION (DIAGNOSTICS) > Learning Control (p. 7340)
+    const atLearn = rankProcedureHits(idx, {
+      procedure: "AT learning mode",
+      kind: "work-support",
+      module: "TM",
+      vin: "4S4BTGUD1R3270223",
+    });
+    expect(atLearn[0]?.page).toBe(7340);
+
+    // AWD ON/OFF prefers TR690 for 2.4T Wilderness VIN and TR580 for 2.5 NA VIN
+    expect(
+      rankProcedureHits(idx, { procedure: "AWD ON/OFF Switching Mode", module: "TM", vin: "4S4BTGUD1R3270223" })[0]?.page,
+    ).toBe(2665);
+    expect(
+      rankProcedureHits(idx, { procedure: "AWD ON/OFF Switching Mode", module: "TM", vin: "4S4BTANC1N3123456" })[0]?.page,
+    ).toBe(2343);
+
+    // Brake Maintenance Mode -> BRAKE CONTROL (DIAGNOSTICS) > Work Support (p. 8380)
+    expect(
+      rankProcedureHits(idx, { procedure: "Brake Maintenance Mode", module: "BC" })[0]?.page,
+    ).toBe(8380);
+
+    // Air Bleeding -> BRAKE > Air Bleeding (p. 2235)
+    expect(
+      rankProcedureHits(idx, { procedure: "Air Bleeding", module: "BC" })[0]?.page,
+    ).toBe(2235);
+
+    // Active Test on AC -> AIR CONDITIONER(DIAGNOSTICS) > Active Test (p. 8812)
+    expect(
+      rankProcedureHits(idx, { procedure: "Blower Fan Motor", kind: "active-test", module: "AC" })[0]?.page,
+    ).toBe(8812);
+
+    // manualHref builds clean query string with procedure, kind, module, vin
+    const href = manualHref({
+      procedure: "AT learning mode",
+      kind: "work-support",
+      module: "TM",
+      vin: "4S4BTGUD1R3270223",
+    });
+    expect(href).toBe("/tools/subaru-manual?procedure=AT+learning+mode&kind=work-support&module=TM&vin=4S4BTGUD1R3270223");
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ManualProcedureLink } from "@/components/subaru/ManualProcedureLink";
 import type { ObdBleSession } from "@/lib/obd/obd-session";
 import type { Ssm4SystemEntry } from "@/lib/obd/subaru-ssm4-catalog";
 import {
@@ -28,6 +29,7 @@ interface Props {
   busy: boolean;
   setBusy: (busy: boolean) => void;
   setError: (error: string | null) => void;
+  vin?: string | null;
   vehicleContext?: SubaruVehicleContext;
   onBack: () => void;
 }
@@ -40,6 +42,7 @@ export function SubaruFunctionPageView({
   busy,
   setBusy,
   setError,
+  vin,
   vehicleContext,
   onBack,
 }: Props) {
@@ -159,18 +162,26 @@ export function SubaruFunctionPageView({
   };
 
   const runWorkSupport = async (item: SubaruWorkSupportItem) => {
-    if (!ready) return;
+    if (!ready || item.referenceOnly) return;
     setBusy(true);
     setError(null);
     try {
       if (item.serviceActionId) {
-        const res = await session.runSubaruServiceAction(item.serviceActionId);
+        const res = await session.runSubaruServiceAction(item.serviceActionId, {
+          txHex: item.txHex,
+          rxHex: item.rxHex,
+          nTaHex: item.nTaHex ?? system.nTaHex,
+        });
+        const summaries = [...res.decodedSummaries];
+        if (summaries.length === 0 && res.finalAngleDeg != null) {
+          summaries.push(`Итоговый угол руля: ${res.finalAngleDeg.toFixed(1)}°`);
+        }
+        if (summaries.length === 0 && res.steps.length > 0) {
+          summaries.push(res.steps[res.steps.length - 1]!);
+        }
         setResult({
           success: res.success,
-          summaries:
-            res.finalAngleDeg != null
-              ? [`Итоговый угол руля: ${res.finalAngleDeg.toFixed(1)}°`]
-              : [],
+          summaries,
         });
       } else if (item.payloads && item.payloads.length > 0) {
         const res = await session.runSubaruUdsProcedure({
@@ -361,8 +372,18 @@ export function SubaruFunctionPageView({
         </div>
 
         <div>
-          <h3 className="text-base font-bold text-gray-900">{selectedFn.item.nameEn}</h3>
-          <p className="text-xs font-medium text-gray-600">{selectedFn.item.nameRu}</p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-gray-900">{selectedFn.item.nameEn}</h3>
+              <p className="text-xs font-medium text-gray-600">{selectedFn.item.nameRu}</p>
+            </div>
+            <ManualProcedureLink
+              procedure={selectedFn.item.nameEn}
+              kind={selectedFn.kind}
+              module={system.abbr}
+              vin={vin ?? vehicleContext?.vin}
+            />
+          </div>
         </div>
 
         {/* SSM4 Explanation & Conditions panels */}
@@ -427,25 +448,32 @@ export function SubaruFunctionPageView({
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {selectedFn.kind === "work-support" && (
-            <button
-              type="button"
-              disabled={!ready || busy}
-              onClick={() => {
-                const item = selectedFn.item;
-                if (item.serviceActionId === "vdc-steering-zero") {
-                  setSteeringConfirmOpen(true);
-                } else if (item.confirmRequired) {
-                  setConfirmOpen(true);
-                } else {
-                  void runWorkSupport(item);
-                }
-              }}
-              className="rounded-lg border border-gray-900 bg-gray-900 px-4 py-2 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
-            >
-              {selectedFn.item.category === "read"
-                ? "Считать данные"
-                : "Выполнить процедуру"}
-            </button>
+            (selectedFn.item.referenceOnly ||
+              (!selectedFn.item.serviceActionId && !selectedFn.item.payloads?.length)) ? (
+              <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+                Справочный пункт SSM4: прямая UDS-команда для этого ЭБУ ещё не подтверждена. Доступен контроль параметров выше.
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={!ready || busy}
+                onClick={() => {
+                  const item = selectedFn.item;
+                  if (item.serviceActionId === "vdc-steering-zero") {
+                    setSteeringConfirmOpen(true);
+                  } else if (item.confirmRequired) {
+                    setConfirmOpen(true);
+                  } else {
+                    void runWorkSupport(item);
+                  }
+                }}
+                className="rounded-lg border border-gray-900 bg-gray-900 px-4 py-2 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+              >
+                {selectedFn.item.category === "read"
+                  ? "Считать данные"
+                  : "Выполнить процедуру"}
+              </button>
+            )
           )}
 
           {selectedFn.kind === "active-test" && (
@@ -510,6 +538,16 @@ export function SubaruFunctionPageView({
             Проверьте все условия (Conditions) выше. Процедура отправит сервисную команду в блок{" "}
             <span className="font-semibold">{system.nameEn}</span>.
           </p>
+          <div>
+            <ManualProcedureLink
+              procedure={selectedFn.item.nameEn}
+              kind="work-support"
+              module={system.abbr}
+              vin={vin ?? vehicleContext?.vin}
+              label="Проверить условия и порядок в мануале ↗"
+              compact
+            />
+          </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"

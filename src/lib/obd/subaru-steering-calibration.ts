@@ -23,7 +23,7 @@ const VDC_MIDPOINT_ROUTINE_HEX = [
   "31010208",
 ] as const;
 
-async function openSubaruModuleSession(
+async function configureSubaruModuleHeader(
   elm: Elm327Client,
   tx: number,
   rx: number,
@@ -48,6 +48,15 @@ async function openSubaruModuleSession(
   } catch {
     /* simple adapters */
   }
+}
+
+async function openSubaruModuleSession(
+  elm: Elm327Client,
+  tx: number,
+  rx: number,
+  nTaHex?: string | null,
+): Promise<void> {
+  await configureSubaruModuleHeader(elm, tx, rx, nTaHex);
   await elm.sendPayload("1003", 2_000);
 }
 
@@ -548,6 +557,7 @@ export async function executeSubaruUdsProcedure(
     nTaHex?: string;
     payloads: readonly string[];
     stopOnWriteSuccess?: boolean;
+    requireAllWrites?: boolean;
     requireCgwFilterRemove?: boolean;
     autoSecurityAccess?: boolean;
     preferEcuKinds?: readonly number[];
@@ -578,6 +588,14 @@ export async function executeSubaruUdsProcedure(
     }
   }
 
+  const isWriteSid = (sid: number) =>
+    sid === 0x31 || sid === 0x2f || sid === 0x2e || sid === 0x14 || sid === 0x04;
+  const normalizedPayloads = options.payloads
+    .map((p) => p.replace(/\s+/g, "").toUpperCase())
+    .filter((p) => /^(?:[0-9A-F]{2})+$/.test(p));
+  const writeCount = normalizedPayloads.filter((p) => isWriteSid(Number.parseInt(p.slice(0, 2), 16))).length;
+  const hasWritePayloads = writeCount > 0;
+
   let ok = false;
   const stopOnWrite = options.stopOnWriteSuccess ?? true;
 
@@ -597,12 +615,13 @@ export async function executeSubaruUdsProcedure(
     }
 
     let saTried = false;
+    let targetReadOk = false;
+    let targetWriteOkCount = 0;
     try {
-      for (const rawPayload of options.payloads) {
-        const payloadHex = rawPayload.replace(/\s+/g, "").toUpperCase();
-        if (!/^(?:[0-9A-F]{2})+$/.test(payloadHex)) continue;
+      for (const payloadHex of normalizedPayloads) {
         const label = payloadHex.replace(/(.{2})/g, "$1 ").trim();
         const sid = Number.parseInt(payloadHex.slice(0, 2), 16);
+        const writeCmd = isWriteSid(sid);
         try {
           try {
             await elm.sendPayload("3E00", 1_000);
@@ -627,7 +646,8 @@ export async function executeSubaruUdsProcedure(
               maxAesAttempts: 12,
             });
             if (sa.unlocked) {
-              await openSubaruModuleSession(elm, tx, rx, target.nTaHex);
+              // Restore CAN header / FlowControl without sending 10 03, which would re-lock SecurityAccess.
+              await configureSubaruModuleHeader(elm, tx, rx, target.nTaHex);
               raw = await elm.sendPayload(payloadHex, 8_000);
               cleanRaw = raw.replace(/>/g, "").trim();
               parsed = parseUdsResponse(raw, sid);
@@ -641,7 +661,11 @@ export async function executeSubaruUdsProcedure(
           }
 
           if (actionPayloadResponseOk(raw, payloadHex)) {
-            ok = true;
+            if (writeCmd) {
+              targetWriteOkCount++;
+            } else {
+              targetReadOk = true;
+            }
             if (sid === 0x31 && payloadHex.startsWith("3101") && payloadHex.length >= 8) {
               const rid = payloadHex.slice(4, 8);
               try {
@@ -659,7 +683,7 @@ export async function executeSubaruUdsProcedure(
                 /* optional on some ECUs */
               }
             }
-            if (stopOnWrite && (sid === 0x31 || sid === 0x2f || sid === 0x2e || sid === 0x14 || sid === 0x04)) {
+            if (stopOnWrite && writeCmd) {
               break;
             }
           }
@@ -674,7 +698,13 @@ export async function executeSubaruUdsProcedure(
       steps.push(`${tTx}→${tRx}: Сессия завершена (10 01)`);
     }
 
-    if (ok) break;
+    const targetOk = hasWritePayloads
+      ? (options.requireAllWrites ? targetWriteOkCount === writeCount : targetWriteOkCount > 0)
+      : targetReadOk;
+    if (targetOk) {
+      ok = true;
+      break;
+    }
   }
 
   return {
@@ -688,27 +718,42 @@ export async function executeSubaruUdsProcedure(
 export async function executeSubaruServiceAction(
   elm: Elm327Client,
   actionId: SubaruServiceActionId,
-): Promise<SasCalibrationResult> {
+  targetOverride?: { txHex?: string; rxHex?: string; nTaHex?: string },
+): Promise<SubaruUdsProcedureResult> {
   if (actionId === "vdc-steering-zero") {
-    return calibrateSubaruSteeringZero(elm);
+    const res = await calibrateSubaruSteeringZero(elm);
+    return {
+      ...res,
+      decodedSummaries:
+        res.finalAngleDeg != null
+          ? [`Итоговый угол руля: ${res.finalAngleDeg.toFixed(1)}°`]
+          : [],
+    };
   }
   const spec = SUBARU_SERVICE_ACTIONS.find((a) => a.id === actionId);
   if (!spec) {
     return {
       success: false,
       steps: [`Неизвестный идентификатор процедуры: ${actionId}`],
+      decodedSummaries: [],
       finalAngleDeg: null,
     };
   }
 
+  const txHex = targetOverride?.txHex?.trim().toUpperCase() || spec.txHex;
+  const rxHex = targetOverride?.rxHex?.trim().toUpperCase() || spec.rxHex;
+  const nTaHex = targetOverride?.nTaHex;
+
   const res = await executeSubaruUdsProcedure(elm, {
-    txHex: spec.txHex,
-    rxHex: spec.rxHex,
+    txHex,
+    rxHex,
+    nTaHex,
     payloads: spec.candidatePayloads,
-    requireCgwFilterRemove: spec.txHex === "787" || spec.txHex === "785",
+    requireCgwFilterRemove: txHex === "787" || txHex === "785",
     autoSecurityAccess: true,
   });
   const steps = [...res.steps];
+  const decodedSummaries = [...res.decodedSummaries];
   let ok = res.success;
 
   if (!ok && actionId === "immo-key-count-check") {
@@ -724,6 +769,11 @@ export async function executeSubaruServiceAction(
           steps.push(`${fallback.name}: Запрос ${payloadHex} → ${cleanRaw || "нет ответа"}`);
           if (actionPayloadResponseOk(raw, payloadHex)) {
             ok = true;
+            const parsed = parseUdsResponse(raw, 0x22);
+            if (parsed.kind === "positive") {
+              const summary = formatSubaruUserValue(parsed.payload, 0x22, fallback.tx.toString(16).toUpperCase());
+              if (summary) decodedSummaries.push(summary);
+            }
           }
         }
         await closeSubaruModuleSession(elm);
@@ -736,12 +786,13 @@ export async function executeSubaruServiceAction(
 
   if (!ok) {
     steps.push(
-      `Блок ${spec.txHex} не подтвердил выполнение процедуры (${spec.serviceBadge}). Проверьте условия выполнения (IG ON, двигатель заглушен, селектор P) или необходимость разблокировки SecurityAccess (0x27) для данной прошивки.`,
+      `Блок ${txHex} не подтвердил выполнение процедуры (${spec.serviceBadge}). Проверьте условия выполнения (IG ON, двигатель заглушен, селектор P) или необходимость разблокировки SecurityAccess (0x27) для данной прошивки.`,
     );
   }
   return {
     success: ok,
     steps,
+    decodedSummaries,
     finalAngleDeg: res.finalAngleDeg,
   };
 }

@@ -121,6 +121,7 @@ export function SubaruBlockDetailView({
   const [customizeValues, setCustomizeValues] = useState<Record<string, string | null>>({});
   const [customizeRawByDid, setCustomizeRawByDid] = useState<Record<string, number[]>>({});
   const [customizeSelected, setCustomizeSelected] = useState<Record<string, number>>({});
+  const [customizeTarget, setCustomizeTarget] = useState<SubaruCanTargetPair | null>(null);
   const [customizeWriteStatus, setCustomizeWriteStatus] = useState<
     Record<string, { ok: boolean; text: string }>
   >({});
@@ -180,6 +181,7 @@ export function SubaruBlockDetailView({
         busy={busy}
         setBusy={setBusy}
         setError={setError}
+        vin={vin}
         vehicleContext={vehicleContext}
         onBack={() => setSelectedFn(null)}
       />
@@ -672,7 +674,12 @@ export function SubaruBlockDetailView({
     setError(null);
     setCustomizeValues({});
     setCustomizeWriteStatus({});
+    const opened = new Map<string, SubaruCanTargetPair>();
+    const targetKey = (t: SubaruCanTargetPair) => subaruTargetReportKey(t.txHex, t.nTaHex);
     try {
+      if (system.txHex.trim().toUpperCase() === "787" || system.txHex.trim().toUpperCase() === "785") {
+        await session.prepareSubaruGateway();
+      }
       const groups = new Map<string, (typeof profile.customizeItems)[number][]>();
       for (const item of profile.customizeItems) {
         if (!item.decode || !/^(?!35)[0-9A-F]{4}$/.test(item.didHex)) continue;
@@ -687,6 +694,17 @@ export function SubaruBlockDetailView({
         let data: number[] | undefined;
         for (const target of targets) {
           if (run !== customizeRun.current) return;
+          const key = targetKey(target);
+          if (!opened.has(key)) {
+            opened.set(key, target);
+            try {
+              await session.sendUds("6", target.txHex, target.rxHex, "10 03", false, target.nTaHex, {
+                timeoutMs: 1_500,
+              });
+            } catch {
+              /* optional */
+            }
+          }
           try {
             const { parsed } = await session.sendUds(
               "6",
@@ -704,6 +722,7 @@ export function SubaruBlockDetailView({
             ) continue;
             data = payload.slice(2);
             targets = [target];
+            setCustomizeTarget(target);
             break;
           } catch {
             // No verified response from this target.
@@ -731,6 +750,15 @@ export function SubaruBlockDetailView({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка чтения Customize");
     } finally {
+      for (const target of opened.values()) {
+        try {
+          await session.sendUds("6", target.txHex, target.rxHex, "10 01", false, target.nTaHex, {
+            timeoutMs: 1_000,
+          });
+        } catch {
+          /* ignore */
+        }
+      }
       setBusy(false);
     }
   };
@@ -747,7 +775,7 @@ export function SubaruBlockDetailView({
       vehicleContext,
       system.abbr,
     );
-    const target = candidates[0] ?? { txHex: system.txHex, rxHex: system.rxHex, nTaHex: system.nTaHex };
+    const target = customizeTarget ?? candidates[0] ?? { txHex: system.txHex, rxHex: system.rxHex, nTaHex: system.nTaHex };
     setBusy(true);
     setError(null);
     setCustomizeWriteStatus((prev) => {
@@ -804,6 +832,7 @@ export function SubaruBlockDetailView({
         nTaHex: target.nTaHex,
         payloads,
         stopOnWriteSuccess: false,
+        requireAllWrites: true,
         requireCgwFilterRemove: target.txHex === "787" || target.txHex === "785",
         autoSecurityAccess: true,
       });

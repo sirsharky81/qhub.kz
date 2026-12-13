@@ -313,40 +313,39 @@ describe("subaru-ssm4-modules", () => {
       rxHex: "7C9",
     });
 
-    // 2. Forester V SK 2019 MY (SGP Gen1: EGI=7E0, TM=7E1, PRG=750:7D, SEAT=750:AB, SMT=751)
+    // 2. Forester V SK 2019 MY (EU XML profile: EGI=7A2/7E0, TM=7A3/7E1, PRG=750:7D, SEAT=750:AB, SMT=751)
     const skCtx = { vin: "JF1SK7LL5KG012345" };
-    expect(getSubaruCandidateCanTargets("7E0", "7E8", undefined, skCtx)[0]).toEqual({
-      txHex: "7E0",
-      rxHex: "7E8",
-    });
-    expect(getSubaruCandidateCanTargets("7E1", "7E9", undefined, skCtx)[0]).toEqual({
-      txHex: "7E1",
-      rxHex: "7E9",
-    });
+    expect(getSubaruCandidateCanTargets("7E0", "7E8", undefined, skCtx)).toEqual([
+      { txHex: "7A2", rxHex: "7AA" },
+      { txHex: "7E0", rxHex: "7E8" },
+    ]);
+    expect(getSubaruCandidateCanTargets("7E1", "7E9", undefined, skCtx)).toEqual([
+      { txHex: "7A3", rxHex: "7AB" },
+      { txHex: "7E1", rxHex: "7E9" },
+    ]);
     expect(getSubaruCandidateCanTargets("757", "75F", undefined, skCtx)[0]).toEqual({
       txHex: "750",
       rxHex: "758",
       nTaHex: "7D",
     });
     expect(getSubaruCandidateCanTargets("754", "75C", undefined, skCtx)[0]).toEqual({
-      txHex: "750",
-      rxHex: "758",
-      nTaHex: "AB",
+      txHex: "754",
+      rxHex: "75C",
     });
-    expect(getSubaruCandidateCanTargets("7C1", "7C9", undefined, skCtx)[0]).toEqual({
+    expect(getSubaruCandidateCanTargets("7B4", "7BC", undefined, skCtx)[0]).toEqual({
       txHex: "751",
       rxHex: "759",
     });
 
-    // 3. Outback V BS 2016 MY (Gen4: AC=777, MFD=7D5, SMT=751)
+    // 3. Outback V BS 2016 MY (EU XML profile: AC=777, CCU=7D0, SMT=751)
     const bsCtx = { vin: "JF1BS9LC2GG012345" };
     expect(getSubaruCandidateCanTargets("7C4", "7CC", undefined, bsCtx)[0]).toEqual({
       txHex: "777",
       rxHex: "77F",
     });
     expect(getSubaruCandidateCanTargets("7D0", "7D8", undefined, bsCtx)[0]).toEqual({
-      txHex: "7D5",
-      rxHex: "7DD",
+      txHex: "7D0",
+      rxHex: "7D8",
     });
 
     // 4. BRZ II ZD8 2023 MY (PS=7A1, EGI=7A2)

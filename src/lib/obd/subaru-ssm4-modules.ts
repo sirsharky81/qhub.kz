@@ -1,5 +1,6 @@
 import type { ModuleDtcItem, ModuleDtcReport, ModuleDtcTarget } from "./obd-session";
 import { subaruDbBlock, subaruDbBlocks } from "./subaru-vehicle-db";
+import { CANCEL_CODE_TABLES } from "./subaru-cancel-codes.generated";
 import { subaruCustomizeItems } from "./subaru-customize";
 import { subaruDtmSignals } from "./subaru-dtm";
 import { subaruProcedureCatalog } from "./subaru-procedure-catalog";
@@ -1153,8 +1154,28 @@ export function getSubaruBlockProfile(
   if (db && !db.targets.some((t) => t.txHex === system.txHex && t.rxHex === system.rxHex && t.nTaHex === system.nTaHex)) {
     system = { ...system, nTaHex: undefined, ...db.targets[0], ssmDtmId: db.dtm[0] ?? 0 };
   }
-  const cancelCodes = absent || !tx ? [] : (CANCEL_CODES_BY_TX[tx] ?? [])
+  const baseCancelCodes = absent || !tx ? [] : (CANCEL_CODES_BY_TX[tx] ?? [])
     .map((code) => ({ ...code, txHex: system.txHex, rxHex: system.rxHex }));
+  const xmlCancelCodes: SubaruCancelCodeSpec[] = [];
+  if (!absent) {
+    for (const [prefix, entry] of Object.entries(CANCEL_CODE_TABLES)) {
+      if (!entry.owners.includes(system.abbr)) continue;
+      for (const cat of entry.categories) {
+        const id = `${system.id}-cc-${prefix}-${cat.catId}`;
+        if (baseCancelCodes.some((c) => c.nameEn.toLowerCase() === cat.nameEn.toLowerCase())) continue;
+        xmlCancelCodes.push({
+          id,
+          nameEn: cat.nameEn,
+          nameRu: cat.nameRu,
+          txHex: system.txHex,
+          rxHex: system.rxHex,
+          explanationRu: `Коды отмены SSM4 (${cat.nameRu}, ${cat.codeCount} флагов состояния).`,
+          readPayloads: cat.readPayloads,
+        });
+      }
+    }
+  }
+  const cancelCodes = [...baseCancelCodes, ...xmlCancelCodes];
   const fallbackCtm: readonly number[] =
     system.abbr === "MIRP"
       ? [12600]

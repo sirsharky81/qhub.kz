@@ -84,7 +84,7 @@ describe("Subaru VIN → menus → scan → verification", () => {
     },
   );
 
-  it.each(["4S4BTGUDXL3123454", "4S4BTGUD3T3123456", "JF2SKABCXLH123456", "JF2SLABC3TH123456"])(
+  it.each(["4S4BTGUD3T3123456", "JF2SLABC3TH123456"])(
     "retains standard DTC read/clear on a recognized Subaru outside the XML years: %s", (value) => {
       expect(subaruDbBlocks(value)).toBeNull();
       const scan = getSubaruScanTargets({ vin: value });
