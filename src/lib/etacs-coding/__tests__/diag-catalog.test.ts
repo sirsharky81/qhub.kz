@@ -399,6 +399,33 @@ describe("decodeCatalogSignal", () => {
       enums: [{ value: 1, en: "ON", ru: "Вкл" }],
     };
     expect(decodeCatalogSignal(ignition, [0x10, 0x01])?.text).toBe("Вкл");
+
+    // convType=6 (ASCII string, e.g. CalID / VIN)
+    const asciiSig: CatalogSignal = {
+      ...rpm,
+      id: "cal-1",
+      bytePos: 2,
+      byteLen: 4,
+      convType: 6,
+      factor: 1,
+    };
+    expect(decodeCatalogSignal(asciiSig, [0x96, 0x31, 0x38, 0x36, 0x30])?.text).toBe("1860");
+    // convType=6 non-printable -> hex
+    expect(decodeCatalogSignal({ ...asciiSig, byteLen: 2 }, [0x00, 0x01, 0x71])?.text).toBe("01 71");
+
+    // convType=11 (IEEE-754 float32 BE, e.g. FCM radar measured angle)
+    const floatBuf = new ArrayBuffer(4);
+    new DataView(floatBuf).setFloat32(0, -1.25, false);
+    const floatSig: CatalogSignal = {
+      ...rpm,
+      id: "fcm-ang",
+      bytePos: 2,
+      byteLen: 4,
+      byteOrder: 2,
+      convType: 11,
+      decimals: 2,
+    };
+    expect(decodeCatalogSignal(floatSig, [0x07, ...new Uint8Array(floatBuf)])?.text).toBe("-1.25");
   });
 });
 

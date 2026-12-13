@@ -62,6 +62,8 @@ export interface CatalogSignal {
   bitMask?: number;
   /** MUT-III CstCodeType: 0 = BCD, 1 = Type_2C, 2 = SignNumber, 3 = UnsignNumber. */
   codeType?: number;
+  /** MUT-III conv_type: 0/1 = numeric/scale, 3 = enum, 6 = ASCII/hex, 11 = IEEE-754 float32. */
+  convType?: number;
   signed: boolean;
   factor: number;
   offset: number;
@@ -131,6 +133,7 @@ interface RawSignal {
   bitLen?: number;
   bitMask?: number;
   codeType?: number;
+  convType?: number;
   signed?: boolean;
   factor?: number;
   offset?: number;
@@ -573,6 +576,7 @@ function projectSignal(
     bitLen: item.bitLen ?? -1,
     ...(item.bitMask != null && item.bitMask >= 0 ? { bitMask: item.bitMask } : {}),
     ...(item.codeType != null ? { codeType: item.codeType } : {}),
+    ...(item.convType != null ? { convType: item.convType } : {}),
     signed: Boolean(item.signed),
     factor: Number.isFinite(item.factor) ? item.factor! : 1,
     offset: Number.isFinite(item.offset) ? item.offset! : 0,
@@ -887,6 +891,7 @@ function projectFreezeFrameSignal(item: RawSignal, skey: string): CatalogSignal 
     bitLen: item.bitLen ?? -1,
     ...(item.bitMask != null && item.bitMask >= 0 ? { bitMask: item.bitMask } : {}),
     ...(item.codeType != null ? { codeType: item.codeType } : {}),
+    ...(item.convType != null ? { convType: item.convType } : {}),
     signed: Boolean(item.signed),
     factor: Number.isFinite(item.factor) ? item.factor! : 1,
     offset: Number.isFinite(item.offset) ? item.offset! : 0,

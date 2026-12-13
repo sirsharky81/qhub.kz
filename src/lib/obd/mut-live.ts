@@ -59,6 +59,31 @@ function readWord(payload: number[], signal: CatalogSignal): number | null {
 }
 
 export function decodeCatalogSignal(signal: CatalogSignal, payload: number[]): DecodedCatalogSignal | null {
+  const start = signal.bytePos - 1;
+  if (signal.convType === 11 && signal.byteLen === 4) {
+    if (start < 0 || start + 4 > payload.length) return null;
+    const buf = new ArrayBuffer(4);
+    const view = new DataView(buf);
+    for (let i = 0; i < 4; i++) view.setUint8(i, payload[start + i]! & 0xff);
+    const val = view.getFloat32(0, signal.byteOrder === 1);
+    if (!Number.isFinite(val)) return null;
+    const digits = Math.min(Math.max(signal.decimals || 2, 0), 6);
+    return { text: val.toFixed(digits), numeric: val };
+  }
+  if (signal.convType === 6) {
+    if (start < 0 || signal.byteLen < 1 || start + signal.byteLen > payload.length) return null;
+    const slice = payload.slice(start, start + signal.byteLen);
+    const printable = slice.every((b) => b === 0x00 || (b >= 0x20 && b <= 0x7e));
+    if (printable) {
+      const ascii = slice
+        .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ""))
+        .join("")
+        .trim();
+      if (ascii.length > 0) return { text: ascii, numeric: null };
+    }
+    const hex = slice.map((b) => (b & 0xff).toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    return { text: hex, numeric: null };
+  }
   const raw = readWord(payload, signal);
   if (raw == null) return null;
   const enumerated = signal.enums?.find((entry) => entry.value === raw);

@@ -958,8 +958,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     const isInteractiveActuator =
       (step.udsServiceId === 0x30 || step.udsServiceId === 0x2f) &&
       step.actType !== 2 &&
-      step.actType !== 4 &&
-      !step.inputParam;
+      step.actType !== 4;
     if (isInteractiveActuator) {
       stopActuatorRef.current = false;
       setActiveActuatorId(step.id);
@@ -1959,8 +1958,10 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
               <ul className="max-h-[28rem] space-y-2 overflow-y-auto pr-0.5">
                 {filteredServiceActuators.map((step) => {
                   const isRunningThis = activeActuatorId === step.id;
+                  const chosenInput =
+                    specialInputValues[step.id] ?? step.inputParam?.options[0]?.value;
                   return (
-                    <li key={step.id} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
+                    <li key={step.id} className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0 flex-1 text-xs font-medium text-gray-900">
                           {step.nameRu || step.nameEn}
@@ -1982,13 +1983,35 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                           <button
                             type="button"
                             disabled={phase !== "vehicle" || busy}
-                            onClick={() => void runCatalogMutStep(step, serviceEcu)}
+                            onClick={() => void runCatalogMutStep(step, serviceEcu, undefined, chosenInput)}
                             className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-40"
                           >
                             Пуск
                           </button>
                         )}
                       </div>
+                      {step.inputParam ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-gray-500">Режим:</span>
+                          {step.inputParam.options.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              disabled={isRunningThis}
+                              onClick={() =>
+                                setSpecialInputValues((prev) => ({ ...prev, [step.id]: opt.value }))
+                              }
+                              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                                chosenInput === opt.value
+                                  ? "border-gray-900 bg-gray-900 text-white"
+                                  : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"
+                              }`}
+                            >
+                              {opt.ru || opt.en}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
                     </li>
                   );
                 })}
