@@ -642,7 +642,12 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       if (partNumber) query.set("partNumber", partNumber);
       const response = await fetch(`/api/etacs-coding/diag/mut-functions?${query.toString()}`);
       if (!response.ok) {
-        setServiceMutNote("В каталоге MUT нет Special Functions / Actuator Tests для этого блока.");
+        const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+        setServiceMutNote(
+          errBody.error
+            ? `${errBody.error} (HTTP ${response.status})`
+            : `В каталоге MUT нет Special Functions / Actuator Tests для этого блока (HTTP ${response.status}).`,
+        );
         return;
       }
       const mutBody = (await response.json()) as {

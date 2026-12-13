@@ -389,56 +389,108 @@ function parseEcuExdf(entry) {
       }
     }
 
+    const NON_SPECIAL_FIDS = new Set([
+      "4",
+      "55",
+      "48",
+      "60006",
+      "54",
+      "154",
+      "402",
+      "602",
+      "902",
+      "1708",
+      "20000",
+      "2808",
+      "2908",
+      "507",
+      "63",
+      "7",
+      "77",
+    ]);
+
+    function buildFullHex(q) {
+      if (!q?.udsServiceId) return "";
+      const sid = Number.parseInt(q.udsServiceId, 16);
+      const sidHex = sid.toString(16).padStart(2, "0");
+      const is16Bit = sid === 0x22 || sid === 0x2e || sid === 0x2f;
+      const lidHex =
+        q.localId != null
+          ? Number.parseInt(q.localId, 16).toString(16).padStart(is16Bit ? 4 : 2, "0")
+          : "";
+      const tail = (q.reqMsg || "").replace(/\s+/g, "").replace(/^0x/i, "");
+      return `${sidHex}${lidHex}${tail}`;
+    }
+
+    function extractFunctionSteps(funcBody, defaultService) {
+      const steps = [];
+      const seenKeys = new Set();
+      for (const gm of funcBody.matchAll(/<group gid="([^"]+)">([\s\S]*?)<\/group>/g)) {
+        const grpId = gm[1];
+        const grpBody = gm[2];
+        const rawItems = [...grpBody.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)].map((im) => {
+          const b = im[1];
+          const no = Number(b.match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
+          const gid = b.match(/<group_id>(\d+)<\/group_id>/)?.[1] || "";
+          const iid = b.match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
+          const qid = b.match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
+          const actTypeRaw = b.match(/<act_type>(\d+)<\/act_type>/)?.[1];
+          const actType = actTypeRaw != null ? Number(actTypeRaw) : undefined;
+          const q = qid && qid !== "0" ? quals.get(qid) : undefined;
+          return { no, gid, iid, qid, actType, q };
+        });
+        const executable = rawItems.filter((it) => it.q && it.q.udsServiceId);
+        if (executable.length === 0) continue;
+
+        const stopItem = executable.find((it) => it.actType === 2 || it.actType === 4);
+        const stopReqHex = stopItem ? buildFullHex(stopItem.q) : "";
+        const startItems = executable.filter((it) => it.actType === 1);
+        const primaryItems =
+          startItems.length > 0
+            ? startItems
+            : executable.filter((it) => it.actType !== 2 && it.actType !== 3 && it.actType !== 4);
+
+        for (const it of primaryItems) {
+          const hasItemName = it.iid && it.iid !== "0" && itemNames.has(it.iid);
+          const tr =
+            (hasItemName && itemNames.get(it.iid)) ||
+            (it.gid && groupNames.get(it.gid)) ||
+            groupNames.get(grpId) || { en: it.iid || grpId, ru: it.iid || grpId };
+          if (!tr.en || tr.en === "NON") continue;
+          const dedupKey = `${it.q.udsServiceId}:${it.q.localId}:${it.q.reqMsg}:${tr.en}`;
+          if (seenKeys.has(dedupKey)) continue;
+          seenKeys.add(dedupKey);
+          steps.push({
+            itemNo: it.no,
+            groupId: it.gid || grpId || undefined,
+            ...(it.actType != null ? { actType: it.actType } : {}),
+            nameEn: tr.en,
+            nameRu: tr.ru,
+            udsServiceId: it.q.udsServiceId || defaultService,
+            localId: it.q.localId || null,
+            reqMsg: it.q.reqMsg || "",
+            ...(stopReqHex ? { stopReqHex } : {}),
+          });
+        }
+      }
+      return steps;
+    }
+
     const actuatorTests = [];
     for (const actFid of ["48", "60006"]) {
       const fAct = sblock.match(new RegExp(`<function fid="${actFid}">([\\s\\S]*?)<\\/function>`))?.[1] || "";
-      for (const im of fAct.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)) {
-        const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
-        const gid = im[1].match(/<group_id>(\d+)<\/group_id>/)?.[1] || "";
-        const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
-        const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
-        const actTypeRaw = im[1].match(/<act_type>(\d+)<\/act_type>/)?.[1];
-        const actType = actTypeRaw != null ? Number(actTypeRaw) : undefined;
-        if (actFid === "60006" && (!qid || qid === "0")) continue;
-        const tr =
-          (iid && iid !== "0" && itemNames.get(iid)) ||
-          (gid && groupNames.get(gid)) || { en: gid || iid, ru: gid || iid };
-        const q = quals.get(qid) || {};
-        actuatorTests.push({
-          itemNo: no,
-          groupId: gid || undefined,
-          ...(actType != null ? { actType } : {}),
-          nameEn: tr.en,
-          nameRu: tr.ru,
-          udsServiceId: q.udsServiceId || (actFid === "60006" ? "0x2F" : "0x30"),
-          localId: q.localId || null,
-          reqMsg: q.reqMsg || "",
-        });
-      }
+      if (!fAct) continue;
+      actuatorTests.push(...extractFunctionSteps(fAct, actFid === "60006" ? "0x2F" : "0x30"));
     }
 
     const specialFunctions = [];
-    for (const fm of sblock.matchAll(/<function fid="(\d*08)">([\s\S]*?)<\/function>/g)) {
+    for (const fm of sblock.matchAll(/<function fid="(\d+)">([\s\S]*?)<\/function>/g)) {
       const fid = fm[1];
-      if (fid === "2808") continue;
-      const items = [...fm[2].matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)].map((im) => {
-        const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
-        const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
-        const gid = im[1].match(/<group_id>(\d+)<\/group_id>/)?.[1] || "";
-        const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
-        const tr =
-          (iid && itemNames.get(iid)) || (gid && groupNames.get(gid)) || { en: iid || gid, ru: iid || gid };
-        const q = quals.get(qid) || {};
-        return {
-          itemNo: no,
-          nameEn: tr.en,
-          nameRu: tr.ru,
-          udsServiceId: q.udsServiceId,
-          localId: q.localId,
-          reqMsg: q.reqMsg || "",
-        };
-      });
-      specialFunctions.push({ fid: Number(fid), items });
+      const fidNum = Number(fid);
+      if (NON_SPECIAL_FIDS.has(fid) || fidNum % 100 === 49) continue;
+      const items = extractFunctionSteps(fm[2], "0x31");
+      if (items.length === 0) continue;
+      specialFunctions.push({ fid: fidNum, items });
     }
 
     profiles[sid] = {

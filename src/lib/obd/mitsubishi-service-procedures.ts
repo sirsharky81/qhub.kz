@@ -155,6 +155,10 @@ const SKEYS_AWC = [
   "840026801", "840026802", "26800",
 ] as const;
 
+const SKEYS_ACC_FCM = [
+  "330024801", "330024802", "330024804", "24800",
+] as const;
+
 const SKEYS_METER_6A0 = [
   "436227401", "436227402", "27400",
   "437930101", "30100",
@@ -542,6 +546,24 @@ export const MITSUBISHI_SERVICE_PROCEDURES: readonly MitsubishiServiceProcedure[
       "Записывает текущее прямолинейное положение рулевого колеса как 0.0° непосредственно в блоке курсовой устойчивости ABS/ASC (31 34, контроль угла по 21 02).",
     preconditionsRu: "Передние колёса и руль выставлены строго прямо, автомобиль на ровной площадке, зажигание ВКЛ.",
     supportedSkeys: SKEYS_ASC_CALIBRATION,
+  },
+  {
+    id: "fcm_radar_alignment_adjust",
+    fid: 60000,
+    packageId: "brakes_chassis",
+    kind: "calibration",
+    txCanId: "718",
+    rxCanId: "719",
+    sessionHex: "1092",
+    startRequest: "30010700",
+    verifyReadRequest: "2107",
+    nameRu: "Калибровка радара ACC / FCM (Регулировка совмещения мм волн · 30 01 07 00)",
+    nameEn: "ACC / FCM Millimeter wave radar alignment adjust",
+    descriptionRu:
+      "Запускает процедуру регулировки и калибровки миллиметрового радара ACC/FCM (30 01 07 00, контроль результата и оборотов регулировочных винтов по 21 07). Выполняется после снятия/установки бампера, решётки радиатора или замены радара.",
+    preconditionsRu:
+      "Автомобиль на ровной горизонтальной площадке, перед радаром установлен штатный уголковый отражатель по мануалу MMC (или свободное пространство перед датчиком), зажигание ВКЛ, автомобиль неподвижен.",
+    supportedSkeys: SKEYS_ACC_FCM,
   },
   {
     id: "epb_full_release_lining_change",

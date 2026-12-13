@@ -97,6 +97,7 @@ interface RawMutItem {
   udsServiceId?: string | null;
   localId?: string | null;
   reqMsg?: string;
+  stopReqHex?: string;
   groupId?: string;
   actType?: number;
 }
@@ -155,6 +156,8 @@ export interface CatalogMutStep {
   udsServiceId: number | null;
   localId: number | null;
   reqMsg: string;
+  /** Exact stop frame hex from MUT-III act_type=2/4 sibling item when present. */
+  stopReqHex?: string;
   groupId?: string;
   actType?: number;
   /** Large 3B uploads from MUT (calibration / snapshot). */
@@ -589,6 +592,7 @@ function resolveEcuProfile(
   sysKey: number,
   db: RawDb,
   query?: CatalogSignalQuery,
+  preferSection: "signals" | "mut" | "freezeFrame" = "signals",
 ): ResolvedEcuProfile | null {
   const vehicle = matchCatalogVehicle({ vkey }, db);
   const ecu = vehicle?.ecus?.find((item) => item.sysKey === sysKey);
@@ -615,11 +619,17 @@ function resolveEcuProfile(
     );
     const partHit = part.length >= 6 && file.toUpperCase().includes(part);
     for (const profile of Object.values(db.ecuDefinitions?.[file]?.profiles ?? {})) {
-      const itemCount = Math.max(
-        profile.dataList?.length ?? 0,
-        profile.actuatorTests?.length ?? 0,
-        profile.specialFunctions?.reduce((n, fn) => n + (fn.items?.length ?? 0), 0) ?? 0,
-      );
+      const dlCount = profile.dataList?.length ?? 0;
+      const ffCount = profile.freezeFrameData?.length ?? 0;
+      const mutCount =
+        (profile.actuatorTests?.length ?? 0) +
+        (profile.specialFunctions?.reduce((n, fn) => n + (fn.items?.length ?? 0), 0) ?? 0);
+      const itemCount =
+        preferSection === "mut"
+          ? mutCount
+          : preferSection === "freezeFrame"
+            ? ffCount
+            : Math.max(dlCount, mutCount);
       if (itemCount === 0) continue;
       candidates.push({
         skey: profile.skey,
@@ -664,19 +674,26 @@ function fidName(profile: RawProfile, fid: number): { en: string; ru: string } {
   return { en: `Function ${fid}`, ru: `Функция ${fid}` };
 }
 
-function projectMutStep(item: RawMutItem, skey: string, prefix: string): CatalogMutStep | null {
+function projectMutStep(item: RawMutItem, skey: string, prefix: string, index = 0): CatalogMutStep | null {
   const service = parseHexByte(item.udsServiceId) ?? 0x30;
   const localId = parseHexByte(item.localId);
   const reqMsg = (item.reqMsg ?? "").replace(/\s+/g, "");
+  // Drop menu-pointer rows from legacy exports that carry neither localId nor payload bytes.
+  if (localId == null && reqMsg.length === 0) return null;
+  const nameEn = (item.nameEn || "").trim();
+  const nameRu = (item.nameRu || nameEn).trim();
+  if (nameEn === "NON" && nameRu === "NON") return null;
+  const stopReqHex = (item.stopReqHex ?? "").replace(/\s+/g, "");
   const hexLen = reqMsg.replace(/[^0-9a-f]/gi, "").length;
   return {
-    id: `${skey}-${prefix}-${item.itemNo}`,
+    id: `${skey}-${prefix}-${item.itemNo}-${index}`,
     itemNo: item.itemNo,
-    nameEn: item.nameEn || "",
-    nameRu: item.nameRu || item.nameEn || "",
+    nameEn,
+    nameRu,
     udsServiceId: service,
     localId,
     reqMsg,
+    ...(stopReqHex ? { stopReqHex } : {}),
     ...(item.groupId ? { groupId: item.groupId } : {}),
     ...(item.actType != null ? { actType: item.actType } : {}),
     ...(service === 0x3b && hexLen > 128 ? { expectsBinaryUpload: true } : {}),
@@ -742,16 +759,16 @@ export function mutFunctionsForEcu(
   db = loadDiagDb(),
   query?: CatalogSignalQuery,
 ): CatalogMutFunctionList | null {
-  const resolved = resolveEcuProfile(vkey, sysKey, db, query);
+  const resolved = resolveEcuProfile(vkey, sysKey, db, query, "mut");
   if (!resolved) return null;
   const { vehicle, projectedEcu, best, profileSource, profileNoteRu } = resolved;
   const actuatorTests = (best.actuatorTests ?? [])
-    .map((item) => projectMutStep(item, best.skey, "act"))
+    .map((item, idx) => projectMutStep(item, best.skey, "act", idx))
     .filter((step): step is CatalogMutStep => step != null);
   const specialFunctions: CatalogMutFunctionGroup[] = (best.specialFunctions ?? []).map((group) => {
     const names = fidName(best, group.fid);
     const steps = (group.items ?? [])
-      .map((item) => projectMutStep(item, best.skey, `sf${group.fid}`))
+      .map((item, idx) => projectMutStep(item, best.skey, `sf${group.fid}`, idx))
       .filter((step): step is CatalogMutStep => step != null);
     return {
       kind: "special" as const,
@@ -847,7 +864,7 @@ export function freezeFrameForEcu(
   db = loadDiagDb(),
   query?: CatalogSignalQuery,
 ): CatalogSignalList | null {
-  const resolved = resolveEcuProfile(vkey, sysKey, db, query);
+  const resolved = resolveEcuProfile(vkey, sysKey, db, query, "freezeFrame");
   if (!resolved) return null;
   const { vehicle, projectedEcu, best, profileSource, profileNoteRu } = resolved;
   const items = best.freezeFrameData ?? [];

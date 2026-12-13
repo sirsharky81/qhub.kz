@@ -41,11 +41,16 @@ export function buildCatalogMutRequestHex(
 }
 
 /**
- * Builds the standard `returnControlToECU` (0x00) stop frame for KWP 0x30 or UDS 0x2F actuators.
+ * Builds the standard `returnControlToECU` (0x00) stop frame for KWP 0x30 or UDS 0x2F actuators,
+ * preferring the exact ECU-defined `stopReqHex` from MUT-III `act_type=2/4` when available.
  */
 export function buildCatalogMutStopRequestHex(
-  step: Pick<CatalogMutStep, "udsServiceId" | "localId">,
+  step: Pick<CatalogMutStep, "udsServiceId" | "localId" | "stopReqHex">,
 ): string | null {
+  if (step.stopReqHex) {
+    const clean = step.stopReqHex.replace(/\s+/g, "").replace(/^0x/i, "");
+    if (clean.length >= 4) return clean;
+  }
   const sid = step.udsServiceId;
   if (step.localId == null || step.localId < 0) return null;
   if (sid === 0x2f) {
