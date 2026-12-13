@@ -17,6 +17,10 @@ export interface CatalogEcu {
   txCanId: string;
   rxCanId: string;
   dtcMasterId: string;
+  /** MUT-III protocol_id (e.g. "00010102" MMC KWP-CAN, "00010204"/"00010205" UDS/CMF). */
+  protocolId?: string;
+  /** MUT-III dtc_commethod (1/2/3 = KWP 18, 9/3336/3337/... = UDS 19). */
+  dtcComMethod?: number;
   coding: CodingLink;
   canSafeClear: boolean;
   /** Valid MUT-III SKEYs listed for this ECU on this vehicle in DiagSystem.exdf. */
@@ -62,6 +66,7 @@ export interface CatalogSignal {
   factor: number;
   offset: number;
   decimals: number;
+  blockNo?: number;
   enums?: CatalogSignalEnum[];
   scales?: CatalogSignalScale[];
 }
@@ -93,6 +98,7 @@ interface RawMutItem {
   localId?: string | null;
   reqMsg?: string;
   groupId?: string;
+  actType?: number;
 }
 
 interface RawSpecialFunction {
@@ -119,6 +125,7 @@ interface RawSignal {
   factor?: number;
   offset?: number;
   decimals?: number;
+  blockNo?: number;
   enums?: Array<{ value: number; en?: string; ru?: string }>;
   scales?: Array<{
     lowBound: number;
@@ -135,6 +142,7 @@ interface RawProfile {
   skey: string;
   functions?: Array<{ fid: number; nameEn?: string; nameRu?: string }>;
   dataList?: RawSignal[];
+  freezeFrameData?: RawSignal[];
   actuatorTests?: RawMutItem[];
   specialFunctions?: RawSpecialFunction[];
 }
@@ -148,6 +156,7 @@ export interface CatalogMutStep {
   localId: number | null;
   reqMsg: string;
   groupId?: string;
+  actType?: number;
   /** Large 3B uploads from MUT (calibration / snapshot). */
   expectsBinaryUpload?: boolean;
 }
@@ -187,6 +196,8 @@ interface RawEcu {
   sysKey: number;
   nameEn?: string;
   nameRu?: string;
+  protocolId?: string;
+  dtcComMethod?: number;
   txCanId?: string | null;
   rxCanId?: string | null;
   dtcMasterId?: string;
@@ -232,6 +243,7 @@ export function loadDiagDb(): RawDb {
   for (const def of Object.values(db.ecuDefinitions ?? {})) {
     for (const profile of Object.values(def.profiles ?? {})) {
       for (const item of profile.dataList ?? []) delete item.reqMsg;
+      for (const item of profile.freezeFrameData ?? []) delete item.reqMsg;
     }
   }
   cached = db;
@@ -449,6 +461,8 @@ export function projectEcus(vehicle: RawVehicle): CatalogEcu[] {
       txCanId: tx,
       rxCanId: rx,
       dtcMasterId: (ecu.dtcMasterId || "").padStart(2, "0"),
+      ...(ecu.protocolId ? { protocolId: ecu.protocolId } : {}),
+      ...(ecu.dtcComMethod != null ? { dtcComMethod: ecu.dtcComMethod } : {}),
       coding: codingLink(nameEn),
       canSafeClear: canSafeClear(nameEn, tx),
       ...(skeys.length > 0 ? { skeys } : {}),
@@ -493,12 +507,16 @@ function parseHexByte(value: string | null | undefined): number | null {
   return parsed;
 }
 
-function projectSignal(item: RawSignal, skey: string): CatalogSignal | null {
+function projectSignal(
+  item: RawSignal,
+  skey: string,
+  allowedServices: readonly number[] = [0x21, 0x22],
+): CatalogSignal | null {
   const service = parseHexByte(item.udsServiceId);
   const localId = parseHexByte(item.localId);
   const byteLen = item.byteLen ?? 0;
   const bytePos = item.bytePos ?? -1;
-  if (service !== 0x21 && service !== 0x22) return null;
+  if (service == null || !allowedServices.includes(service)) return null;
   if (localId == null || byteLen < 1 || bytePos < 2) return null;
   const enums = (item.enums ?? [])
     .filter((entry) => Number.isFinite(entry.value))
@@ -535,6 +553,7 @@ function projectSignal(item: RawSignal, skey: string): CatalogSignal | null {
     factor: Number.isFinite(item.factor) ? item.factor! : 1,
     offset: Number.isFinite(item.offset) ? item.offset! : 0,
     decimals: Number.isFinite(item.decimals) ? Math.max(0, item.decimals!) : 0,
+    ...(item.blockNo != null ? { blockNo: item.blockNo } : {}),
     enums: enums.length > 0 ? enums : undefined,
     scales: scales.length > 0 ? scales : undefined,
   };
@@ -659,6 +678,7 @@ function projectMutStep(item: RawMutItem, skey: string, prefix: string): Catalog
     localId,
     reqMsg,
     ...(item.groupId ? { groupId: item.groupId } : {}),
+    ...(item.actType != null ? { actType: item.actType } : {}),
     ...(service === 0x3b && hexLen > 128 ? { expectsBinaryUpload: true } : {}),
   };
 }
@@ -756,6 +776,103 @@ export function mutFunctionsForEcu(
     profileNoteRu,
     actuatorTests,
     specialFunctions: specialFunctions.filter((group) => group.steps.length > 0),
+  };
+}
+
+function projectFreezeFrameSignal(item: RawSignal, skey: string): CatalogSignal | null {
+  const byteLen = item.byteLen ?? 0;
+  const bytePos = item.bytePos ?? -1;
+  if (byteLen < 1 || bytePos < 2) return null;
+  const rawSid = parseHexByte(item.udsServiceId);
+  const rawLid = parseHexByte(item.localId);
+  let service: number;
+  let localId: number;
+  if (item.blockNo === 255 && rawSid != null && rawLid != null) {
+    // MUT-III UDS Snapshot (fid=902): <sid> and <lid> store the high/low bytes of the 16-bit Snapshot DID.
+    service = 0x19;
+    localId = ((rawSid & 0xff) << 8) | (rawLid & 0xff);
+  } else if (rawSid == null) {
+    // Classic MMC KWP Freeze Frame (fid=402): single 0x12 ReadFreezeFrameData payload, bytePos offset into response.
+    service = 0x12;
+    localId = 0x00;
+  } else {
+    service = rawSid;
+    localId = rawLid ?? 0x00;
+  }
+  const enums = (item.enums ?? [])
+    .filter((entry) => Number.isFinite(entry.value))
+    .map((entry) => ({
+      value: entry.value,
+      en: entry.en || "",
+      ru: entry.ru || entry.en || "",
+    }));
+  const scales = (item.scales ?? [])
+    .filter((scale) => Number.isFinite(scale.lowBound) && Number.isFinite(scale.upBound))
+    .map((scale) => ({
+      lowBound: scale.lowBound,
+      upBound: scale.upBound,
+      factor: Number.isFinite(scale.factor) ? scale.factor! : 1,
+      offset: Number.isFinite(scale.offset) ? scale.offset! : 0,
+      textEn: scale.textEn,
+      textRu: scale.textRu || scale.textEn,
+    }));
+  const unitRaw = item.unitRu || item.unitEn || "";
+  return {
+    id: `${skey}-ff-${item.itemNo}`,
+    nameEn: item.nameEn || "",
+    nameRu: item.nameRu || item.nameEn || "",
+    unit: unitRaw === "NON" ? "" : unitRaw,
+    service,
+    localId,
+    bytePos,
+    byteLen,
+    byteOrder: item.byteOrder ?? 2,
+    bitPos: item.bitPos ?? -1,
+    bitLen: item.bitLen ?? -1,
+    ...(item.bitMask != null && item.bitMask >= 0 ? { bitMask: item.bitMask } : {}),
+    ...(item.codeType != null ? { codeType: item.codeType } : {}),
+    signed: Boolean(item.signed),
+    factor: Number.isFinite(item.factor) ? item.factor! : 1,
+    offset: Number.isFinite(item.offset) ? item.offset! : 0,
+    decimals: Number.isFinite(item.decimals) ? Math.max(0, item.decimals!) : 0,
+    ...(item.blockNo != null ? { blockNo: item.blockNo } : {}),
+    enums: enums.length > 0 ? enums : undefined,
+    scales: scales.length > 0 ? scales : undefined,
+  };
+}
+
+export function freezeFrameForEcu(
+  vkey: string,
+  sysKey: number,
+  db = loadDiagDb(),
+  query?: CatalogSignalQuery,
+): CatalogSignalList | null {
+  const resolved = resolveEcuProfile(vkey, sysKey, db, query);
+  if (!resolved) return null;
+  const { vehicle, projectedEcu, best, profileSource, profileNoteRu } = resolved;
+  const items = best.freezeFrameData ?? [];
+  if (items.length === 0) return null;
+  const signals: CatalogSignal[] = [];
+  const seenIds = new Set<string>();
+  items.forEach((item, index) => {
+    const signal = projectFreezeFrameSignal(item, best.skey);
+    if (!signal) return;
+    const uniqueId = seenIds.has(signal.id) ? `${signal.id}-${index}` : signal.id;
+    seenIds.add(uniqueId);
+    signals.push(uniqueId === signal.id ? signal : { ...signal, id: uniqueId });
+  });
+  if (signals.length === 0) return null;
+  return {
+    vkey: vehicle.vkey || vkey,
+    sysKey,
+    nameRu: projectedEcu.nameRu,
+    nameEn: projectedEcu.nameEn,
+    skey: best.skey,
+    txCanId: projectedEcu.txCanId,
+    rxCanId: projectedEcu.rxCanId,
+    profileSource,
+    profileNoteRu,
+    signals,
   };
 }
 

@@ -10,6 +10,7 @@ import {
   pickServiceSetSignals,
 } from "../mitsubishi-mut-monitor";
 import { decodeMitsubishiAt2102And2104, decodeMitsubishiCvt } from "../mitsubishi-modules";
+import { shouldPreferUdsOverKwp } from "../obd-session";
 
 function signal(partial: Partial<CatalogSignal> & { id: string; nameEn: string }): CatalogSignal {
   return {
@@ -185,5 +186,15 @@ describe("MUT-III AT8 / CVT temperature scales", () => {
       data2103: [20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 0, 0],
     });
     expect(jf011.atfTempC).toBe(70);
+  });
+});
+
+describe("shouldPreferUdsOverKwp", () => {
+  it("routes UDS/CMF protocols and dtc_commethod >= 9 directly to UDS while keeping MMC KWP-CAN on KWP", () => {
+    expect(shouldPreferUdsOverKwp({ protocolId: "00010102", dtcComMethod: 1, mitsubishiKwp: true })).toBe(false);
+    expect(shouldPreferUdsOverKwp({ protocolId: "01010102", dtcComMethod: 2, mitsubishiKwp: true })).toBe(false);
+    expect(shouldPreferUdsOverKwp({ protocolId: "00010204", dtcComMethod: 9, mitsubishiKwp: true })).toBe(true);
+    expect(shouldPreferUdsOverKwp({ protocolId: "00010205", dtcComMethod: 3336, mitsubishiKwp: true })).toBe(true);
+    expect(shouldPreferUdsOverKwp({ dtcComMethod: 5385, mitsubishiKwp: true })).toBe(true);
   });
 });

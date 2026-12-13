@@ -75,6 +75,7 @@ const groupNames = parseLangMapFast("group_name", "gid");
 const itemNames = parseLangMapFast("item_name", "iid");
 const unitNames = parseLangMapFast("unit_name", "uid");
 const enumNames = parseLangMapFast("enum_name", "eid");
+const rangeNames = parseLangMapFast("range_name", "rid");
 
 console.log("2. Loading DiagSystem.exdf...");
 const dsys = decodeExdf(path.join(MUT_ROOT, "DiagDB/DiagSystem.exdf"));
@@ -109,6 +110,54 @@ const TARGET_VEHICLES = [
     nameEn: "OUTLANDER III (2013–2024)",
     nameRu: "Mitsubishi Outlander III (4J11 2.0 / 4J12 2.4 / 6B31 3.0)",
   },
+  {
+    vkey: "1109760003",
+    modelCodes: ["GN0W", "GM4W"],
+    nameEn: "OUTLANDER IV (2022–2025)",
+    nameRu: "Mitsubishi Outlander IV (GN0W / GM4W)",
+  },
+  {
+    vkey: "1100760108",
+    modelCodes: ["CW4W", "CW5W", "CW6W", "CW7W", "CW8W"],
+    nameEn: "OUTLANDER XL / II (2007–2012)",
+    nameRu: "Mitsubishi Outlander XL / II (CW4W / CW5W / CW6W)",
+  },
+  {
+    vkey: "1207210007",
+    modelCodes: ["GA1W", "GA2W", "GA3W", "GA4W", "GA6W", "GA8W"],
+    nameEn: "ASX / RVR / OUTLANDER SPORT (2010–2024)",
+    nameRu: "Mitsubishi ASX / RVR / Outlander Sport (GA#)",
+  },
+  {
+    vkey: "1208900009",
+    modelCodes: ["GK1W", "GK2W", "GK9W", "GL3W"],
+    nameEn: "ECLIPSE CROSS (2018–2025)",
+    nameRu: "Mitsubishi Eclipse Cross (GK1W / GK9W / GL3W)",
+  },
+  {
+    vkey: "1208510010",
+    modelCodes: ["KJ3T", "KK1T", "KK3T", "KL1T", "KL2T", "KL3T"],
+    nameEn: "L200 / TRITON V (2015–2024)",
+    nameRu: "Mitsubishi L200 / Triton V (KJ / KK / KL)",
+  },
+  {
+    vkey: "1306100000",
+    modelCodes: ["V83W", "V87W", "V88W", "V93W", "V97W", "V98W"],
+    nameEn: "PAJERO / MONTERO IV (2007–2021)",
+    nameRu: "Mitsubishi Pajero IV (V80 / V90)",
+  },
+  {
+    vkey: "1104830031",
+    modelCodes: ["CY2A", "CY3A", "CY4A", "CY5A", "CY6A", "CZ4A", "CX3A", "CX4A"],
+    nameEn: "LANCER X (2007–2017)",
+    nameRu: "Mitsubishi Lancer X (CY / CX / CZ)",
+  },
+  {
+    vkey: "1109100007",
+    modelCodes: ["CV1W", "CV2W", "CV4W", "CV5W"],
+    nameEn: "DELICA D:5 (2007–2024)",
+    nameRu: "Mitsubishi Delica D:5 (CV1W / CV5W)",
+  },
 ];
 
 const ecusByVehicle = {};
@@ -127,6 +176,7 @@ for (const veh of TARGET_VEHICLES) {
     const sname = sysNames.get(yid) || { en: yid, ru: yid };
     const mc = mutClasses.get(mid) || "";
     const proto = mc.match(/<protocol_id>([^<]+)<\/protocol_id>/)?.[1] || "";
+    const dtcComMethod = Number(mc.match(/<dtc_commethod>(-?\d+)<\/dtc_commethod>/)?.[1] ?? 0);
     const tx = mc.match(/<tx_can_id>([^<]+)<\/tx_can_id>/)?.[1] || "";
     const rx = mc.match(/<rx_can_id>([^<]+)<\/rx_can_id>/)?.[1] || "";
     const dtcMaster = (mc.match(/<dtc_master>([^<]+)<\/dtc_master>/)?.[1] || "").padStart(2, "0");
@@ -152,7 +202,9 @@ for (const veh of TARGET_VEHICLES) {
         const entry = allTargetExdfs.get(exdfFile);
         const nonFallback = diagVersions.filter((dv) => dv.diagVersionHex !== "0xFFFF");
         if (nonFallback.length > 0) {
-          entry.skeys.add(nonFallback[nonFallback.length - 1].skey);
+          for (const dv of nonFallback) entry.skeys.add(dv.skey);
+        } else {
+          for (const dv of diagVersions) entry.skeys.add(dv.skey);
         }
       }
       return { exdfFile, diagVersions };
@@ -164,6 +216,7 @@ for (const veh of TARGET_VEHICLES) {
       nameEn: sname.en,
       nameRu: sname.ru,
       protocolId: proto,
+      dtcComMethod,
       txCanId: tx ? `0x${tx}` : null,
       rxCanId: rx ? `0x${rx}` : null,
       dtcMasterId: dtcMaster,
@@ -224,12 +277,40 @@ function parseEcuExdf(entry) {
       const byteOrder = Number(qChunk.match(/<byte_order>(-?\d+)<\/byte_order>/)?.[1] ?? 2);
       const bitPos = Number(qChunk.match(/<bit_pos>(-?\d+)<\/bit_pos>/)?.[1] ?? -1);
       const bitLen = Number(qChunk.match(/<bit_len>(-?\d+)<\/bit_len>/)?.[1] ?? -1);
+      const bitMaskRaw = qChunk.match(/<bit_mask>(-?\d+)<\/bit_mask>/)?.[1];
+      const bitMask = bitMaskRaw != null ? Number(bitMaskRaw) : -1;
       const dataType = Number(qChunk.match(/<data_type>(-?\d+)<\/data_type>/)?.[1] ?? 0);
+      const codeTypeRaw = qChunk.match(/<code_type>(-?\d+)<\/code_type>/)?.[1];
+      const codeType = codeTypeRaw != null ? Number(codeTypeRaw) : undefined;
       const convType = Number(qChunk.match(/<conv_type>(-?\d+)<\/conv_type>/)?.[1] ?? 0);
-      const scaleMatch = qChunk.match(/<scale_type>([\s\S]*?)<\/scale_type>/);
-      const factor = scaleMatch ? Number(scaleMatch[1].match(/<factor>([^<]+)<\/factor>/)?.[1] ?? 1) : 1;
-      const offset = scaleMatch ? Number(scaleMatch[1].match(/<offset>([^<]+)<\/offset>/)?.[1] ?? 0) : 0;
-      const format = scaleMatch ? Number(scaleMatch[1].match(/<format>([^<]+)<\/format>/)?.[1] ?? 0) : 0;
+      const parsedScales = [...qChunk.matchAll(/<scale_type>([\s\S]*?)<\/scale_type>/g)].map((sm) => {
+        const body = sm[1];
+        const lowBound = Number(body.match(/<low_bound>([^<]+)<\/low_bound>/)?.[1] ?? Number.NaN);
+        const upBound = Number(body.match(/<up_bound>([^<]+)<\/up_bound>/)?.[1] ?? Number.NaN);
+        const sFactor = Number(body.match(/<factor>([^<]+)<\/factor>/)?.[1] ?? 1);
+        const sOffset = Number(body.match(/<offset>([^<]+)<\/offset>/)?.[1] ?? 0);
+        const sFormat = Number(body.match(/<format>([^<]+)<\/format>/)?.[1] ?? 0);
+        const rangeId = body.match(/<range_id>(\d+)<\/range_id>/)?.[1] || "0";
+        const rTr = rangeId !== "0" ? rangeNames.get(rangeId) : undefined;
+        return {
+          lowBound,
+          upBound,
+          factor: sFactor,
+          offset: sOffset,
+          format: sFormat,
+          ...(rTr?.en ? { textEn: rTr.en } : {}),
+          ...(rTr?.ru || rTr?.en ? { textRu: rTr.ru || rTr.en } : {}),
+        };
+      });
+      const firstScale = parsedScales[0];
+      const factor = firstScale?.factor ?? 1;
+      const offset = firstScale?.offset ?? 0;
+      const format = firstScale?.format ?? 0;
+      const validScales = parsedScales
+        .filter((s) => Number.isFinite(s.lowBound) && Number.isFinite(s.upBound))
+        .map(({ format: _fmt, ...rest }) => rest);
+      const includeScales =
+        validScales.length > 1 || validScales.some((s) => Boolean(s.textEn || s.textRu));
       const enums = [...qChunk.matchAll(/<enum_type>([\s\S]*?)<\/enum_type>/g)].map((em) => {
         const val = Number(em[1].match(/<enum_value>(-?\d+)<\/enum_value>/)?.[1] ?? 0);
         const str = unesc(em[1].match(/<enum_string>([\s\S]*?)<\/enum_string>/)?.[1] || "");
@@ -238,6 +319,8 @@ function parseEcuExdf(entry) {
         return { value: val, en: tr.en || str, ru: tr.ru || tr.en || str };
       });
       const uTr = unitNames.get(unitId) || { en: "", ru: "" };
+      // MUT-III CstCodeType: 0 = BCD, 1 = Type_2C (signed), 2 = SignNumber (signed), 3 = UnsignNumber.
+      const signed = codeType != null ? codeType === 1 || codeType === 2 : dataType === 1;
       quals.set(qid, {
         udsServiceId: udsSid > 0 ? `0x${udsSid.toString(16).toUpperCase().padStart(2, "0")}` : null,
         localId: lid >= 0 ? `0x${lid.toString(16).toUpperCase().padStart(2, "0")}` : null,
@@ -249,12 +332,15 @@ function parseEcuExdf(entry) {
         byteOrder,
         bitPos,
         bitLen,
-        signed: dataType === 1,
+        ...(bitMask >= 0 ? { bitMask } : {}),
+        ...(codeType != null ? { codeType } : {}),
+        signed,
         convType,
         factor,
         offset,
         decimals: format,
         enums: enums.length > 0 ? enums : undefined,
+        scales: includeScales ? validScales : undefined,
       });
     }
 
@@ -268,36 +354,67 @@ function parseEcuExdf(entry) {
     }
 
     const dataList = [];
-    const f4 = sblock.match(/<function fid="4">([\s\S]*?)<\/function>/)?.[1] || "";
-    for (const im of f4.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)) {
-      const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
-      const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
-      const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
-      const tr = itemNames.get(iid) || { en: iid, ru: iid };
-      const q = quals.get(qid);
-      if (!q) continue;
-      dataList.push({ itemNo: no, nameEn: tr.en, nameRu: tr.ru, ...q });
+    for (const dataFid of ["4", "55"]) {
+      const fData = sblock.match(new RegExp(`<function fid="${dataFid}">([\\s\\S]*?)<\\/function>`))?.[1] || "";
+      for (const im of fData.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)) {
+        const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
+        const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
+        const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
+        const tr = itemNames.get(iid) || { en: iid, ru: iid };
+        const q = quals.get(qid);
+        if (!q) continue;
+        dataList.push({ itemNo: no, nameEn: tr.en, nameRu: tr.ru, ...q });
+      }
+    }
+
+    const freezeFrameData = [];
+    for (const ffFid of ["402", "902"]) {
+      const fFf = sblock.match(new RegExp(`<function fid="${ffFid}">([\\s\\S]*?)<\\/function>`))?.[1] || "";
+      for (const im of fFf.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)) {
+        const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
+        const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
+        const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
+        const blockNoRaw = im[1].match(/<block_no>(\d+)<\/block_no>/)?.[1];
+        const blockNo = blockNoRaw != null ? Number(blockNoRaw) : undefined;
+        const tr = itemNames.get(iid) || { en: iid, ru: iid };
+        const q = quals.get(qid);
+        if (!q) continue;
+        freezeFrameData.push({
+          itemNo: no,
+          ...(blockNo != null ? { blockNo } : {}),
+          nameEn: tr.en,
+          nameRu: tr.ru,
+          ...q,
+        });
+      }
     }
 
     const actuatorTests = [];
-    const f48 = sblock.match(/<function fid="48">([\s\S]*?)<\/function>/)?.[1] || "";
-    for (const im of f48.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)) {
-      const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
-      const gid = im[1].match(/<group_id>(\d+)<\/group_id>/)?.[1] || "";
-      const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
-      const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
-      const tr =
-        (iid && itemNames.get(iid)) || (gid && groupNames.get(gid)) || { en: gid || iid, ru: gid || iid };
-      const q = quals.get(qid) || {};
-      actuatorTests.push({
-        itemNo: no,
-        groupId: gid || undefined,
-        nameEn: tr.en,
-        nameRu: tr.ru,
-        udsServiceId: q.udsServiceId || "0x30",
-        localId: q.localId || null,
-        reqMsg: q.reqMsg || "",
-      });
+    for (const actFid of ["48", "60006"]) {
+      const fAct = sblock.match(new RegExp(`<function fid="${actFid}">([\\s\\S]*?)<\\/function>`))?.[1] || "";
+      for (const im of fAct.matchAll(/<item_list>([\s\S]*?)<\/item_list>/g)) {
+        const no = Number(im[1].match(/<no>(\d+)<\/no>/)?.[1] ?? 0);
+        const gid = im[1].match(/<group_id>(\d+)<\/group_id>/)?.[1] || "";
+        const iid = im[1].match(/<item_lang_id>(\d+)<\/item_lang_id>/)?.[1] || "";
+        const qid = im[1].match(/<qual_id>(\d+)<\/qual_id>/)?.[1] || "";
+        const actTypeRaw = im[1].match(/<act_type>(\d+)<\/act_type>/)?.[1];
+        const actType = actTypeRaw != null ? Number(actTypeRaw) : undefined;
+        if (actFid === "60006" && (!qid || qid === "0")) continue;
+        const tr =
+          (iid && iid !== "0" && itemNames.get(iid)) ||
+          (gid && groupNames.get(gid)) || { en: gid || iid, ru: gid || iid };
+        const q = quals.get(qid) || {};
+        actuatorTests.push({
+          itemNo: no,
+          groupId: gid || undefined,
+          ...(actType != null ? { actType } : {}),
+          nameEn: tr.en,
+          nameRu: tr.ru,
+          udsServiceId: q.udsServiceId || (actFid === "60006" ? "0x2F" : "0x30"),
+          localId: q.localId || null,
+          reqMsg: q.reqMsg || "",
+        });
+      }
     }
 
     const specialFunctions = [];
@@ -329,6 +446,9 @@ function parseEcuExdf(entry) {
       functions,
       dataListCount: dataList.length,
       dataList,
+      ...(freezeFrameData.length > 0
+        ? { freezeFrameCount: freezeFrameData.length, freezeFrameData }
+        : {}),
       actuatorTestCount: actuatorTests.length,
       actuatorTests,
       specialFunctions,
@@ -369,6 +489,7 @@ const out = {
   dtcMasters: exportedDtcMasters,
 };
 
+const pretty = process.argv.includes("--pretty");
 fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-fs.writeFileSync(OUT_FILE, JSON.stringify(out, null, 2) + "\n");
+fs.writeFileSync(OUT_FILE, (pretty ? JSON.stringify(out, null, 2) : JSON.stringify(out)) + "\n");
 console.log(`Saved ${OUT_FILE} (${(fs.statSync(OUT_FILE).size / (1024 * 1024)).toFixed(2)} MB).`);

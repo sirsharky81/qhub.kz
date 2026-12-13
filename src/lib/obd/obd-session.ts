@@ -236,6 +236,10 @@ export interface ModuleDtcReport {
   systemName: string | null;
   partNumber: string | null;
   diagVersion?: string | null;
+  hardwareVersion?: string | null;
+  softwareVersion?: string | null;
+  softwarePartNumber?: string | null;
+  supplierId?: number | null;
   dtcs: ModuleDtcItem[];
   dtcReadStatus?: "ok" | "refused" | "unsupported" | "incomplete" | "no_response";
   /** Stored emissions codes are a different scope from a whole ECU UDS report. */
@@ -256,8 +260,30 @@ export interface ModuleDtcTarget {
   /** Verify only stored OBD codes following an explicitly confirmed Mode 04. */
   verifyMode03?: boolean;
   mitsubishiKwp?: boolean;
+  /** MUT-III protocol_id from DiagSystem.exdf ("00010102" KWP-CAN, "00010204"/"00010205" UDS/CMF). */
+  protocolId?: string;
+  /** MUT-III dtc_commethod from DiagSystem.exdf (1..3 = KWP 18, >=9 = UDS 19). */
+  dtcComMethod?: number;
   catalogSysKey?: number;
   dtcDbIds?: readonly number[];
+}
+
+const UDS_MUT_PROTOCOLS = new Set(["00010204", "00010205"]);
+
+/**
+ * Determines whether a Mitsubishi catalog target speaks UDS (ISO 14229: 10 03 / 19 02)
+ * directly instead of legacy MMC KWP2000-CAN (10 92 / 18 00 FF 00).
+ */
+export function shouldPreferUdsOverKwp(
+  target: Pick<ModuleDtcTarget, "protocolId" | "dtcComMethod" | "mitsubishiKwp">,
+): boolean {
+  if (target.protocolId && UDS_MUT_PROTOCOLS.has(target.protocolId.trim().toUpperCase())) {
+    return true;
+  }
+  if (target.dtcComMethod != null && target.dtcComMethod >= 9) {
+    return true;
+  }
+  return false;
 }
 
 const FREEZE_PIDS = ["010C", "010D", "0104", "0105", "0111", "0106"];
@@ -1579,6 +1605,10 @@ export class ObdBleSession {
     rxCanId: string;
     step: CatalogMutStep;
     uploadHex?: string;
+    preferUds?: boolean;
+    shouldStop?: () => boolean;
+    maxHoldMs?: number;
+    onHoldTick?: (elapsedSec: number) => void;
   }): Promise<MitsubishiCatalogMutExecutionResult> {
     this.requireAdapter();
     await this.waitLeave();
@@ -1810,7 +1840,8 @@ export class ObdBleSession {
     try {
       for (const target of targets) {
         if (shouldStop?.()) break;
-        const allowMitsubishiKwp = !subaru && (target.mitsubishiKwp ?? !catalogTargets?.length);
+        const preferUds = shouldPreferUdsOverKwp(target);
+        const allowMitsubishiKwp = !subaru && !preferUds && (target.mitsubishiKwp ?? !catalogTargets?.length);
         const isObdPowertrain = Boolean(target.mode03Fallback) || target.tx === 0x7e0 || target.tx === 0x7e1;
         const txHex = target.tx.toString(16).toUpperCase();
         const rxHex = target.rx.toString(16).toUpperCase();
@@ -1825,6 +1856,10 @@ export class ObdBleSession {
         let systemName: string | null = null;
         let partNumber: string | null = null;
         let diagVersion: string | null = null;
+        let hardwareVersion: string | null = null;
+        let softwareVersion: string | null = null;
+        let softwarePartNumber: string | null = null;
+        let supplierId: number | null = null;
         const dtcs: ModuleDtcItem[] = [];
         let dtcReadStatus: ModuleDtcReport["dtcReadStatus"];
         let dtcReadService: ModuleDtcReport["dtcReadService"];
@@ -2095,6 +2130,23 @@ export class ObdBleSession {
             } catch {
               /* ignore */
             }
+            if (!partNumber && preferUds) {
+              try {
+                const raw87u = await this.udsExchange(target.tx, target.rx, "22F187", 800, target.nTaHex);
+                const p87u = parseUdsResponse(raw87u, 0x22);
+                if (p87u.kind === "positive" && p87u.payload.length > 2) {
+                  const txt = p87u.payload
+                    .slice(2)
+                    .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : " "))
+                    .join("")
+                    .replace(/\s+/g, " ")
+                    .trim();
+                  if (txt.length >= 4 && !/^0+$/.test(txt)) partNumber = txt;
+                }
+              } catch {
+                /* ignore */
+              }
+            }
             if ((!partNumber || !diagVersion) && allowMitsubishiKwp) {
               try {
                 const raw87 = await this.udsExchange(target.tx, target.rx, "1A87", 800);
@@ -2103,6 +2155,12 @@ export class ObdBleSession {
                   const identity = parseMitsubishiModuleIdentity("1A87", p87.payload);
                   if (identity.partNumber) partNumber = partNumber ?? identity.partNumber;
                   if (identity.diagVersion) diagVersion = diagVersion ?? identity.diagVersion;
+                  if (identity.hardwareVersion) hardwareVersion = hardwareVersion ?? identity.hardwareVersion;
+                  if (identity.softwareVersion) softwareVersion = softwareVersion ?? identity.softwareVersion;
+                  if (identity.softwarePartNumber) {
+                    softwarePartNumber = softwarePartNumber ?? identity.softwarePartNumber;
+                  }
+                  if (identity.supplierId != null) supplierId = supplierId ?? identity.supplierId;
                   if (!partNumber) {
                     const txt = p87.payload
                       .slice(1)
@@ -2145,6 +2203,10 @@ export class ObdBleSession {
           systemName,
           partNumber,
           diagVersion,
+          ...(hardwareVersion ? { hardwareVersion } : {}),
+          ...(softwareVersion ? { softwareVersion } : {}),
+          ...(softwarePartNumber ? { softwarePartNumber } : {}),
+          ...(supplierId != null ? { supplierId } : {}),
           dtcs,
           ...(dtcReadStatus ? { dtcReadStatus } : {}),
           ...(dtcReadService ? { dtcReadService } : {}),

@@ -27,10 +27,15 @@ import {
 import { remedyForDtcCode } from "@/lib/obd/dtc-remedies";
 import {
   ObdBleSession,
+  shouldPreferUdsOverKwp,
   type ModuleDtcReport,
   type ModuleDtcTarget,
   type ObdConnectionPhase,
 } from "@/lib/obd/obd-session";
+import {
+  readMitsubishiFreezeFrame,
+  type MitsubishiFreezeFrameResult,
+} from "@/lib/obd/mitsubishi-freeze-frame";
 import type { MitsubishiCatalogMutExecutionResult } from "@/lib/obd/mitsubishi-mut-catalog-executor";
 import type { MitsubishiMeterReport, MitsubishiTcmTelemetry } from "@/lib/obd/mitsubishi-modules";
 import {
@@ -155,6 +160,19 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
   const [mutSpecial, setMutSpecial] = useState<CatalogMutFunctionGroup[]>([]);
   const [mutWorkspace, setMutWorkspace] = useState<"live" | "actuator" | "special">("live");
   const [mutResult, setMutResult] = useState<MitsubishiCatalogMutExecutionResult | null>(null);
+  const [serviceTab, setServiceTab] = useState<"special" | "actuator" | "procedures" | "coding">("special");
+  const [serviceEcuKey, setServiceEcuKey] = useState<number | null>(null);
+  const [serviceMutSkey, setServiceMutSkey] = useState<string | null>(null);
+  const [serviceMutNote, setServiceMutNote] = useState<string | null>(null);
+  const [serviceMutActuators, setServiceMutActuators] = useState<CatalogMutStep[]>([]);
+  const [serviceMutSpecial, setServiceMutSpecial] = useState<CatalogMutFunctionGroup[]>([]);
+  const [serviceMutLoading, setServiceMutLoading] = useState(false);
+  const [serviceSearch, setServiceSearch] = useState("");
+  const [activeActuatorId, setActiveActuatorId] = useState<string | null>(null);
+  const [actuatorElapsedSec, setActuatorElapsedSec] = useState(0);
+  const stopActuatorRef = useRef(false);
+  const [freezeFrames, setFreezeFrames] = useState<Record<string, MitsubishiFreezeFrameResult>>({});
+  const [ffLoadingKey, setFfLoadingKey] = useState<string | null>(null);
 
   const catalogStarted = useRef(false);
   const vinAutoTried = useRef(false);
@@ -164,6 +182,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     return () => {
       stopScan.current = true;
       stopLive.current = true;
+      stopActuatorRef.current = true;
       tcmLiveRef.current = false;
     };
   }, []);
@@ -220,8 +239,14 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     setVehicle(body.vehicle ?? null);
     setReports({});
     setTexts({});
+    setFreezeFrames({});
     setSelectedKey(null);
     setSelectedSkey(null);
+    setServiceEcuKey(null);
+    setServiceMutSkey(null);
+    setServiceMutNote(null);
+    setServiceMutActuators([]);
+    setServiceMutSpecial([]);
     setServiceResult(null);
     setSignals([]);
     setPicked([]);
@@ -298,6 +323,8 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       canSafeClear: ecu.canSafeClear,
       mode03Fallback: ecu.txCanId === "7E0" || ecu.txCanId === "7E1",
       mitsubishiKwp: true,
+      ...(ecu.protocolId ? { protocolId: ecu.protocolId } : {}),
+      ...(ecu.dtcComMethod != null ? { dtcComMethod: ecu.dtcComMethod } : {}),
       catalogSysKey: ecu.sysKey,
     }));
     try {
@@ -317,6 +344,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       const nextReports: Record<string, ModuleDtcReport> = {};
       for (const report of found) nextReports[reportStorageKey(report)] = report;
       setReports(nextReports);
+      setFreezeFrames({});
       await describe(vehicle.ecus, nextReports);
       setStatus(`Опрошено блоков: ${found.length}`);
     } catch (cause) {
@@ -364,6 +392,8 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       canSafeClear: ecu.canSafeClear,
       mode03Fallback: ecu.txCanId === "7E0" || ecu.txCanId === "7E1",
       mitsubishiKwp: true,
+      ...(ecu.protocolId ? { protocolId: ecu.protocolId } : {}),
+      ...(ecu.dtcComMethod != null ? { dtcComMethod: ecu.dtcComMethod } : {}),
       catalogSysKey: ecu.sysKey,
     };
     try {
@@ -388,6 +418,62 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     }
   };
 
+  const readDtcFreezeFrame = async (ecu: CatalogEcu, dtcCode: string) => {
+    if (!vehicle || phase !== "vehicle" || busy) return;
+    const ffKey = `${ecu.sysKey}-${dtcCode}`;
+    setFfLoadingKey(ffKey);
+    setBusy(true);
+    setError(null);
+    try {
+      const report = reports[ecuReportKey(ecu)];
+      const query = new URLSearchParams({
+        vkey: vehicle.vkey,
+        sysKey: String(ecu.sysKey),
+      });
+      if (report?.diagVersion) query.set("diagVersion", report.diagVersion);
+      if (report?.partNumber) query.set("partNumber", report.partNumber);
+      setStatus(`Загрузка схемы стоп-кадра «${ecu.nameRu}» (${dtcCode})…`);
+      const response = await fetch(`/api/etacs-coding/diag/freeze-frame?${query.toString()}`);
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        setFreezeFrames((prev) => ({
+          ...prev,
+          [ffKey]: {
+            dtcCode,
+            protocol: shouldPreferUdsOverKwp(ecu) ? "uds" : "kwp",
+            requestHex: "",
+            rawHex: null,
+            readings: [],
+            note: body.error || "Стоп-кадр для этого блока не описан в каталоге MUT",
+          },
+        }));
+        setStatus(null);
+        return;
+      }
+      const ffCatalog = (await response.json()) as { signals?: CatalogSignal[] };
+      const ffSignals = ffCatalog.signals ?? [];
+      setStatus(`Чтение стоп-кадра ${dtcCode} (${ecu.nameRu})…`);
+      const result = await readMitsubishiFreezeFrame(session, {
+        txCanId: ecu.txCanId,
+        rxCanId: ecu.rxCanId,
+        dtcCode,
+        preferUds: shouldPreferUdsOverKwp(ecu),
+        signals: ffSignals,
+      });
+      setFreezeFrames((prev) => ({ ...prev, [ffKey]: result }));
+      setStatus(
+        result.readings.length > 0
+          ? `Стоп-кадр ${dtcCode}: считано ${result.readings.length} параметров`
+          : result.note || `Стоп-кадр ${dtcCode} недоступен`,
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось считать стоп-кадр");
+    } finally {
+      setFfLoadingKey(null);
+      setBusy(false);
+    }
+  };
+
   const clearEcu = async (ecu: CatalogEcu) => {
     if (!ecu.canSafeClear) return;
     const confirmed = window.confirm(`Сбросить ошибки блока «${ecu.nameRu}»?`);
@@ -395,7 +481,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     setBusy(true);
     setError(null);
     try {
-      const message = await session.clearModuleDtcsSafe("6", ecu.txCanId, ecu.rxCanId);
+      const message = await session.clearModuleDtcsSafe("6", ecu.txCanId, ecu.rxCanId, null, "mitsubishi");
       const key = ecuReportKey(ecu);
       setReports((prev) => {
         const existing = prev[key];
@@ -412,6 +498,74 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       setStatus(message);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Сброс не выполнен");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearableEcusWithDtcs = useMemo(() => {
+    if (!vehicle) return [];
+    return vehicle.ecus.filter((ecu) => {
+      if (!ecu.canSafeClear) return false;
+      const rep = reports[ecuReportKey(ecu)];
+      return Boolean(rep?.responded && rep.dtcs.length > 0);
+    });
+  }, [vehicle, reports]);
+
+  const clearAllEcus = async () => {
+    if (!vehicle || phase !== "vehicle" || busy || clearableEcusWithDtcs.length === 0) return;
+    const skippedProtected = vehicle.ecus.filter((ecu) => {
+      if (ecu.canSafeClear) return false;
+      const rep = reports[ecuReportKey(ecu)];
+      return Boolean(rep?.responded && rep.dtcs.length > 0);
+    });
+    const listText = clearableEcusWithDtcs.map((ecu) => `• ${ecu.nameRu}`).join("\n");
+    const skipNote =
+      skippedProtected.length > 0
+        ? `\n\nЗащищённые блоки (пропущены для сохранности калибровок): ${skippedProtected.map((e) => e.nameRu).join(", ")}`
+        : "";
+    const confirmed = window.confirm(
+      `Сбросить ошибки во всех найденных блоках (${clearableEcusWithDtcs.length})?\n\n${listText}${skipNote}`,
+    );
+    if (!confirmed) return;
+
+    stopLive.current = true;
+    setLive(false);
+    setBusy(true);
+    setError(null);
+    let clearedCount = 0;
+    const failedNames: string[] = [];
+    try {
+      for (const ecu of clearableEcusWithDtcs) {
+        setStatus(`Сброс ошибок: ${ecu.nameRu}…`);
+        try {
+          await session.clearModuleDtcsSafe("6", ecu.txCanId, ecu.rxCanId, null, "mitsubishi");
+          clearedCount += 1;
+          const key = ecuReportKey(ecu);
+          setReports((prev) => {
+            const existing = prev[key];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [key]: {
+                ...existing,
+                dtcs: [],
+                rawStatus: "0 ошибок (после сброса)",
+              },
+            };
+          });
+        } catch {
+          failedNames.push(ecu.nameRu);
+        }
+      }
+      if (failedNames.length > 0) {
+        setStatus(`Сброшено блоков: ${clearedCount} из ${clearableEcusWithDtcs.length}`);
+        setError(`Не удалось сбросить: ${failedNames.join(", ")}`);
+      } else {
+        setStatus(
+          `Ошибки сброшены во всех блоках (${clearedCount})${skippedProtected.length > 0 ? `, пропущено защищённых: ${skippedProtected.length}` : ""}`,
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -455,6 +609,103 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     }
     return identity;
   };
+
+  const serviceEcu = useMemo(
+    () => vehicle?.ecus.find((ecu) => ecu.sysKey === serviceEcuKey) ?? null,
+    [vehicle, serviceEcuKey],
+  );
+
+  const loadServiceEcuFunctions = async (ecu: CatalogEcu) => {
+    if (!vehicle) return;
+    setServiceEcuKey(ecu.sysKey);
+    setServiceMutLoading(true);
+    setServiceMutSkey(null);
+    setServiceMutNote(null);
+    setServiceMutActuators([]);
+    setServiceMutSpecial([]);
+    setMutResult(null);
+    setError(null);
+    try {
+      const cached = reports[ecuReportKey(ecu)];
+      let diagVersion: string | null = cached?.diagVersion ?? null;
+      let partNumber: string | null = cached?.partNumber ?? null;
+      if (phase === "vehicle" && !diagVersion && !partNumber && !busy) {
+        const identity = await readModuleIdentity(ecu);
+        diagVersion = identity.diagVersion;
+        partNumber = identity.partNumber;
+      }
+      const query = new URLSearchParams({
+        vkey: vehicle.vkey,
+        sysKey: String(ecu.sysKey),
+      });
+      if (diagVersion) query.set("diagVersion", diagVersion);
+      if (partNumber) query.set("partNumber", partNumber);
+      const response = await fetch(`/api/etacs-coding/diag/mut-functions?${query.toString()}`);
+      if (!response.ok) {
+        setServiceMutNote("В каталоге MUT нет Special Functions / Actuator Tests для этого блока.");
+        return;
+      }
+      const mutBody = (await response.json()) as {
+        skey?: string;
+        profileNoteRu?: string;
+        actuatorTests?: CatalogMutStep[];
+        specialFunctions?: CatalogMutFunctionGroup[];
+      };
+      setServiceMutSkey(mutBody.skey ?? null);
+      setServiceMutNote(mutBody.profileNoteRu ?? null);
+      setServiceMutActuators(mutBody.actuatorTests ?? []);
+      setServiceMutSpecial(mutBody.specialFunctions ?? []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось загрузить функции MUT");
+    } finally {
+      setServiceMutLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section !== "service" || !vehicle || vehicle.ecus.length === 0) return;
+    if (serviceEcuKey != null && vehicle.ecus.some((e) => e.sysKey === serviceEcuKey)) return;
+    const initial =
+      (selectedKey != null ? vehicle.ecus.find((e) => e.sysKey === selectedKey) : null) ??
+      vehicle.ecus[0];
+    if (initial) {
+      void loadServiceEcuFunctions(initial);
+    }
+  }, [section, vehicle, serviceEcuKey, selectedKey]);
+
+  const filteredServiceActuators = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    return serviceMutActuators
+      .filter((step) => step.actType !== 2 && step.actType !== 4)
+      .filter((step) => !q || `${step.nameRu} ${step.nameEn}`.toLowerCase().includes(q));
+  }, [serviceMutActuators, serviceSearch]);
+
+  const filteredServiceSpecial = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    if (!q) return serviceMutSpecial;
+    return serviceMutSpecial
+      .map((group) => {
+        const groupHit = `${group.nameRu} ${group.nameEn} ${group.fid}`.toLowerCase().includes(q);
+        const steps = groupHit
+          ? group.steps
+          : group.steps.filter((s) => `${s.nameRu} ${s.nameEn}`.toLowerCase().includes(q));
+        return { ...group, steps };
+      })
+      .filter((group) => group.steps.length > 0);
+  }, [serviceMutSpecial, serviceSearch]);
+
+  const serviceSpecialCount = useMemo(
+    () => serviceMutSpecial.reduce((sum, g) => sum + g.steps.length, 0),
+    [serviceMutSpecial],
+  );
+  const serviceActuatorCount = useMemo(
+    () => serviceMutActuators.filter((step) => step.actType !== 2 && step.actType !== 4).length,
+    [serviceMutActuators],
+  );
+  const codingEcus = useMemo(
+    () => (vehicle?.ecus ?? []).filter((ecu) => ecu.coding != null),
+    [vehicle],
+  );
 
   const openEcu = async (ecu: CatalogEcu, serviceSet?: MitsubishiServiceSet) => {
     stopLive.current = true;
@@ -573,6 +824,15 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     setBusy(true);
     setError(null);
     setMutResult(null);
+    const isInteractiveActuator =
+      (step.udsServiceId === 0x30 || step.udsServiceId === 0x2f) &&
+      step.actType !== 2 &&
+      step.actType !== 4;
+    if (isInteractiveActuator) {
+      stopActuatorRef.current = false;
+      setActiveActuatorId(step.id);
+      setActuatorElapsedSec(0);
+    }
     try {
       setStatus(`MUT: ${step.nameRu}…`);
       const res = await session.runMitsubishiCatalogMutStep({
@@ -580,12 +840,24 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         rxCanId: ecu.rxCanId,
         step,
         uploadHex: binaryHex,
+        preferUds: shouldPreferUdsOverKwp(ecu),
+        ...(isInteractiveActuator
+          ? {
+              shouldStop: () => stopActuatorRef.current,
+              maxHoldMs: 15_000,
+              onHoldTick: (sec: number) => {
+                setActuatorElapsedSec(sec);
+                setStatus(`Тест «${step.nameRu}»: активно ${sec} с (автостоп через 15 с)…`);
+              },
+            }
+          : {}),
       });
       setMutResult(res);
       setStatus(res.success ? `Выполнено: ${step.nameRu}` : `Отказ: ${step.nameRu}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Функция MUT не выполнена");
     } finally {
+      setActiveActuatorId(null);
       setBusy(false);
     }
   };
@@ -770,9 +1042,9 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         const master = texts[ecu.dtcMasterId] ?? {};
         return {
           nameRu: ecu.nameRu,
-          address: "",
+          address: `${ecu.txCanId}→${ecu.rxCanId}`,
           responded: report ? report.responded : null,
-          partNumber: null,
+          partNumber: report?.partNumber ?? null,
           dtcs: (report?.dtcs ?? []).map((dtc) => ({
             code: dtc.code,
             textRu: master[dtc.code]?.ru || dtc.description,
@@ -994,24 +1266,46 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
         {mutWorkspace === "actuator" ? (
           <div className="space-y-2">
             <p className="text-[11px] text-gray-600">
-              Actuator test из профиля MUT (SKEY {selectedSkey ?? "—"}). Для исполнителей удерживается ~2,5 с.
+              Actuator test из профиля MUT (SKEY {selectedSkey ?? "—"}). Удерживается с TesterPresent (3E 00) до нажатия «Стоп» (автостоп 15 с).
             </p>
             <ul className="max-h-80 space-y-2 overflow-y-auto">
-              {mutActuators.map((step) => (
+              {mutActuators
+                .filter((step) => step.actType !== 2 && step.actType !== 4)
+                .map((step) => {
+                const isRunningThis = activeActuatorId === step.id;
+                return (
                 <li key={step.id} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 text-xs font-medium text-gray-900">{step.nameRu || step.nameEn}</div>
-                    <button
-                      type="button"
-                      disabled={phase !== "vehicle" || busy}
-                      onClick={() => void runCatalogMutStep(step, selected)}
-                      className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-40"
-                    >
-                      Пуск
-                    </button>
+                    <div className="min-w-0 text-xs font-medium text-gray-900">
+                      {step.nameRu || step.nameEn}
+                      {step.udsServiceId === 0x2f ? (
+                        <span className="ml-1.5 font-mono text-[10px] font-normal text-gray-500">UDS 2F</span>
+                      ) : null}
+                    </div>
+                    {isRunningThis ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopActuatorRef.current = true;
+                        }}
+                        className="shrink-0 rounded-lg border border-red-600 bg-red-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700"
+                      >
+                        Стоп ({actuatorElapsedSec} с)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={phase !== "vehicle" || busy}
+                        onClick={() => void runCatalogMutStep(step, selected)}
+                        className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-40"
+                      >
+                        Пуск
+                      </button>
+                    )}
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           </div>
         ) : null}
@@ -1158,52 +1452,297 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
       ) : null}
 
       {section === "service" ? (
-      <div className="rounded-xl border border-amber-300/80 bg-white p-3">
+      <div className="space-y-3 rounded-xl border border-amber-300/80 bg-white p-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-bold text-gray-900">Сервис и тесты MMC</h3>
+          <h3 className="text-sm font-bold text-gray-900">Сервис и тесты · MUT-III</h3>
           <p className="mt-0.5 text-[11px] leading-snug text-gray-500">
             {vehicle
-              ? `Калибровки, сбросы адаптаций и тесты для «${vehicle.nameRu}».`
-              : "Подключите адаптер — VIN прочитается сам, и список процедур откроется для этой модели."}
+              ? `Выберите блок автомобиля «${vehicle.nameRu}» — доступны Special Functions, Actuator Tests, калибровки и Coding как в MUT-SW.`
+              : "Подключите адаптер или выберите машину вручную, чтобы открыть функции MUT-III."}
           </p>
         </div>
-        {vehicle && vehicleProcedures.length === 0 ? (
-          <p className="mt-3 text-xs text-gray-500">
-            Для выбранного автомобиля в текущем справочнике нет сервисных процедур. Калибровка угла руля и датчики TPMS — на соседних вкладках.
-          </p>
-        ) : null}
-        {vehicleProcedures.length > 0 ? (
-          <div className="mt-3 flex flex-col gap-3">
-            {vehicleProcedures.map(({ ecu, procedures }) => (
-              <article key={ecu.sysKey} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
-                <div className="flex items-baseline justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-gray-900">{ecu.nameRu}</h4>
-                </div>
-                <div className="mt-2 space-y-3">
-                  {groupServiceProcedures(procedures).map((group) => (
-                    <div key={group.id}>
-                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-gray-500">
-                        {group.label}
-                      </div>
-                      <div className="space-y-2">
-                        {group.procedures.map((proc) => (
-                          <ServiceProcedureCard
-                            key={proc.id}
-                            proc={proc}
-                            disabled={phase !== "vehicle" || busy}
-                            onRun={() => void runServiceProcedure(proc, ecu)}
-                          />
-                        ))}
-                      </div>
-                    </div>
+
+        {/* MUT-SW style inner tabs */}
+        <div className="flex min-w-0 flex-wrap gap-1 rounded-xl border border-gray-200 bg-gray-50 p-1">
+          <button
+            type="button"
+            onClick={() => setServiceTab("special")}
+            className={`min-w-[6rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+              serviceTab === "special" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Special Functions{serviceSpecialCount > 0 ? ` (${serviceSpecialCount})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => setServiceTab("actuator")}
+            className={`min-w-[6rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+              serviceTab === "actuator" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Actuator Tests{serviceActuatorCount > 0 ? ` (${serviceActuatorCount})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => setServiceTab("procedures")}
+            className={`min-w-[6rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+              serviceTab === "procedures" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Сбросы MMC{vehicleProcedures.length > 0 ? ` (${vehicleProcedures.reduce((n, g) => n + g.procedures.length, 0)})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => setServiceTab("coding")}
+            className={`min-w-[4.5rem] flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+              serviceTab === "coding" ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Coding
+          </button>
+        </div>
+
+        {/* ECU Selector for Special Functions & Actuator Tests */}
+        {vehicle && (serviceTab === "special" || serviceTab === "actuator") ? (
+          <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[11px] text-gray-500">
+                <span>Блок управления (ECU)</span>
+                <select
+                  value={serviceEcuKey ?? ""}
+                  disabled={serviceMutLoading}
+                  onChange={(event) => {
+                    const key = Number(event.target.value);
+                    const ecu = vehicle.ecus.find((item) => item.sysKey === key);
+                    if (ecu) void loadServiceEcuFunctions(ecu);
+                  }}
+                  className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-900"
+                >
+                  {vehicle.ecus.map((ecu) => (
+                    <option key={ecu.sysKey} value={ecu.sysKey}>
+                      {ecu.nameRu} ({ecu.txCanId}→{ecu.rxCanId})
+                    </option>
                   ))}
-                </div>
-              </article>
-            ))}
+                </select>
+              </label>
+              <label className="flex min-w-[160px] flex-1 flex-col gap-1 text-[11px] text-gray-500">
+                <span>Поиск функции / теста</span>
+                <input
+                  type="search"
+                  value={serviceSearch}
+                  onChange={(event) => setServiceSearch(event.target.value)}
+                  placeholder="Название или fid…"
+                  className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
+                />
+              </label>
+            </div>
+            {serviceMutSkey || serviceMutNote ? (
+              <p className="font-mono text-[10px] text-gray-500">
+                {serviceMutSkey ? `SKEY ${serviceMutSkey}` : ""}
+                {serviceMutSkey && serviceMutNote ? " · " : ""}
+                {serviceMutNote ?? ""}
+              </p>
+            ) : null}
           </div>
         ) : null}
+
+        {/* TAB 1: Special Functions (MUT-III fid=*08) */}
+        {serviceTab === "special" ? (
+          <div className="space-y-2.5">
+            {serviceMutLoading ? (
+              <p className="text-xs text-gray-500">Загрузка Special Functions блока…</p>
+            ) : !serviceEcu ? (
+              <p className="text-xs text-gray-500">Выберите автомобиль и блок управления.</p>
+            ) : filteredServiceSpecial.length === 0 ? (
+              <p className="text-xs text-gray-500">
+                {serviceSearch.trim()
+                  ? "По запросу ничего не найдено."
+                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Special Functions.`}
+              </p>
+            ) : (
+              <div className="max-h-[28rem] space-y-2.5 overflow-y-auto pr-0.5">
+                {filteredServiceSpecial.map((group) => (
+                  <div key={group.fid} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
+                    <h4 className="text-xs font-semibold text-gray-900">
+                      {group.nameRu}{" "}
+                      <span className="font-mono text-[10px] font-normal text-gray-500">fid {group.fid}</span>
+                    </h4>
+                    <ul className="mt-2 space-y-1.5">
+                      {group.steps.map((step) => (
+                        <li key={step.id} className="rounded-lg border border-gray-200/80 bg-white p-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="min-w-0 flex-1 text-xs text-gray-800">
+                              {step.nameRu || step.nameEn}
+                              {step.expectsBinaryUpload ? (
+                                <span className="ml-1.5 text-[10px] text-amber-800">· файл .dat / snapshot</span>
+                              ) : null}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={phase !== "vehicle" || busy}
+                              onClick={() => void runCatalogMutStep(step, serviceEcu)}
+                              className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+                            >
+                              {step.expectsBinaryUpload ? "Загрузить…" : "Выполнить"}
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {/* TAB 2: Actuator Tests (MUT-III fid=48 KWP / fid=60006 UDS 0x2F) */}
+        {serviceTab === "actuator" ? (
+          <div className="space-y-2">
+            <p className="text-[11px] text-gray-600">
+              Исполнитель удерживается с TesterPresent (3E 00) до нажатия «Стоп» (автостоп 15 с).
+            </p>
+            {serviceMutLoading ? (
+              <p className="text-xs text-gray-500">Загрузка Actuator Tests блока…</p>
+            ) : !serviceEcu ? (
+              <p className="text-xs text-gray-500">Выберите автомобиль и блок управления.</p>
+            ) : filteredServiceActuators.length === 0 ? (
+              <p className="text-xs text-gray-500">
+                {serviceSearch.trim()
+                  ? "По запросу ничего не найдено."
+                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Actuator Tests.`}
+              </p>
+            ) : (
+              <ul className="max-h-[28rem] space-y-2 overflow-y-auto pr-0.5">
+                {filteredServiceActuators.map((step) => {
+                  const isRunningThis = activeActuatorId === step.id;
+                  return (
+                    <li key={step.id} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 text-xs font-medium text-gray-900">
+                          {step.nameRu || step.nameEn}
+                          {step.udsServiceId === 0x2f ? (
+                            <span className="ml-1.5 font-mono text-[10px] font-normal text-gray-500">UDS 2F</span>
+                          ) : null}
+                        </div>
+                        {isRunningThis ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              stopActuatorRef.current = true;
+                            }}
+                            className="shrink-0 rounded-lg border border-red-600 bg-red-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700"
+                          >
+                            Стоп ({actuatorElapsedSec} с)
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={phase !== "vehicle" || busy}
+                            onClick={() => void runCatalogMutStep(step, serviceEcu)}
+                            className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-40"
+                          >
+                            Пуск
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        ) : null}
+
+        {/* TAB 3: Verified MMC Service Procedures (Reset / Calibration / Learning) */}
+        {serviceTab === "procedures" ? (
+          <div className="space-y-3">
+            {vehicle && vehicleProcedures.length === 0 ? (
+              <p className="text-xs text-gray-500">
+                Для выбранного автомобиля нет преднастроенных сбросов. Проверьте вкладку «Special Functions» — там доступны все функции MUT-III по блокам.
+              </p>
+            ) : null}
+            {vehicleProcedures.length > 0 ? (
+              <div className="flex flex-col gap-3">
+                {vehicleProcedures.map(({ ecu, procedures }) => (
+                  <article key={ecu.sysKey} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h4 className="text-sm font-semibold text-gray-900">{ecu.nameRu}</h4>
+                    </div>
+                    <div className="mt-2 space-y-3">
+                      {groupServiceProcedures(procedures).map((group) => (
+                        <div key={group.id}>
+                          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-gray-500">
+                            {group.label}
+                          </div>
+                          <div className="space-y-2">
+                            {group.procedures.map((proc) => (
+                              <ServiceProcedureCard
+                                key={proc.id}
+                                proc={proc}
+                                disabled={phase !== "vehicle" || busy}
+                                onRun={() => void runServiceProcedure(proc, ecu)}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* TAB 4: Coding (MUT-III Variant & Custom Coding) */}
+        {serviceTab === "coding" ? (
+          <div className="space-y-2.5">
+            <p className="text-xs text-gray-600">
+              Кодирование Variant / Custom (`.kon` / `.cuf`) с автоматическим бэкапом и контрольной суммой CRC выполняется в модуле Mitsubishi ETACS Coding.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Link
+                href="/tools/etacs-coding?scenario=etacs_kon"
+                className="rounded-xl border border-emerald-700/40 bg-emerald-50/60 p-3 transition hover:bg-emerald-50"
+              >
+                <div className="text-xs font-bold text-emerald-950">ETACS Coding (Variant / Custom)</div>
+                <p className="mt-1 text-[11px] text-emerald-900/80">
+                  Свет, DRL, замки, зеркала, TPMS, сигнализация, автозапирание и др. (620→504).
+                </p>
+              </Link>
+              <Link
+                href="/tools/etacs-coding?scenario=engine_kon"
+                className="rounded-xl border border-gray-300 bg-gray-50 p-3 transition hover:bg-gray-100"
+              >
+                <div className="text-xs font-bold text-gray-900">Engine ECU Coding (Variant)</div>
+                <p className="mt-1 text-[11px] text-gray-600">
+                  Кодирование комплектации блока двигателя (круиз-контроль, КПП, рынок, 7E0→7E8).
+                </p>
+              </Link>
+            </div>
+            {codingEcus.length > 0 ? (
+              <p className="text-[11px] text-gray-500">
+                Блоки с поддержкой кодирования для этой модели: {codingEcus.map((e) => e.nameRu).join(", ")}.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {mutResult ? (
+          <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs text-emerald-950">
+            <div className="font-semibold">MUT: {mutResult.nameRu}</div>
+            <div className="mt-1 text-[11px]">{mutResult.success ? "Успех" : "Отказ или неполный ответ"}</div>
+            <ul className="mt-1 max-h-28 list-disc overflow-y-auto pl-4 text-[10px]">
+              {mutResult.steps.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {serviceResult ? (
-          <div className="mt-3 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs text-emerald-950">
+          <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs text-emerald-950">
             <div className="font-semibold">
               Результат: {serviceResult.nameRu}
             </div>
@@ -1383,14 +1922,26 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                 : "Подключите адаптер, чтобы определить модель по VIN, или выберите машину вручную."}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busy || phase !== "vehicle" || !vehicle}
-            onClick={() => void scan()}
-            className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
-          >
-            Считать ошибки
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {clearableEcusWithDtcs.length > 0 ? (
+              <button
+                type="button"
+                disabled={busy || phase !== "vehicle"}
+                onClick={() => void clearAllEcus()}
+                className="shrink-0 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900 hover:bg-red-100 disabled:opacity-40"
+              >
+                Стереть все ({clearableEcusWithDtcs.length})
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={busy || phase !== "vehicle" || !vehicle}
+              onClick={() => void scan()}
+              className="shrink-0 rounded-lg border border-gray-900 bg-gray-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
+            >
+              Считать ошибки
+            </button>
+          </div>
         </div>
       {vehicle ? (
       <div className="mt-3 flex flex-col gap-2">
@@ -1426,21 +1977,127 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                       : "не установлен в этой комплектации (нет ответа)"
                     : "ошибки ещё не считаны"}
                 </p>
+                {report?.responded ? (
+                  <details className="mt-1.5 rounded-lg border border-gray-200/80 bg-white/80 px-2 py-1 text-[11px] text-gray-600">
+                    <summary className="cursor-pointer select-none font-mono text-[10px] text-gray-500">
+                      Инфо блока
+                      {report.partNumber ? ` · ${report.partNumber}` : ""}
+                      {report.diagVersion ? ` · v${report.diagVersion}` : ""}
+                      {` · ${ecu.txCanId}→${ecu.rxCanId}`}
+                    </summary>
+                    <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+                      <div>
+                        <dt className="text-gray-400">CAN адрес</dt>
+                        <dd className="font-mono text-gray-800">
+                          {ecu.txCanId} → {ecu.rxCanId}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-gray-400">Протокол</dt>
+                        <dd className="font-mono text-gray-800">
+                          {ecu.protocolId === "00010204" || ecu.protocolId === "00010205" || (ecu.dtcComMethod ?? 0) >= 9
+                            ? `UDS (${ecu.protocolId ?? "ISO 14229"})`
+                            : `KWP-CAN (${ecu.protocolId ?? "MMC"})`}
+                        </dd>
+                      </div>
+                      {report.partNumber ? (
+                        <div>
+                          <dt className="text-gray-400">Парт-номер (HW)</dt>
+                          <dd className="font-mono text-gray-800">{report.partNumber}</dd>
+                        </div>
+                      ) : null}
+                      {report.diagVersion ? (
+                        <div>
+                          <dt className="text-gray-400">Версия диагностики</dt>
+                          <dd className="font-mono text-gray-800">0x{report.diagVersion}</dd>
+                        </div>
+                      ) : null}
+                      {report.hardwareVersion ? (
+                        <div>
+                          <dt className="text-gray-400">HW версия</dt>
+                          <dd className="font-mono text-gray-800">{report.hardwareVersion}</dd>
+                        </div>
+                      ) : null}
+                      {report.softwareVersion ? (
+                        <div>
+                          <dt className="text-gray-400">SW версия</dt>
+                          <dd className="font-mono text-gray-800">{report.softwareVersion}</dd>
+                        </div>
+                      ) : null}
+                      {report.softwarePartNumber ? (
+                        <div>
+                          <dt className="text-gray-400">Парт-номер (SW)</dt>
+                          <dd className="font-mono text-gray-800">{report.softwarePartNumber}</dd>
+                        </div>
+                      ) : null}
+                      {report.systemName ? (
+                        <div>
+                          <dt className="text-gray-400">Имя системы</dt>
+                          <dd className="font-mono text-gray-800">{report.systemName}</dd>
+                        </div>
+                      ) : null}
+                      <div className="col-span-2">
+                        <dt className="text-gray-400">Статус чтения</dt>
+                        <dd className="font-mono text-gray-700">{report.rawStatus}</dd>
+                      </div>
+                    </dl>
+                  </details>
+                ) : null}
               </div>
               {report && report.dtcs.length > 0 ? (
                 <ul className="mt-2 space-y-1 text-xs text-gray-700">
-                  {report.dtcs.map((dtc) => (
+                  {report.dtcs.map((dtc) => {
+                    const ffKey = `${ecu.sysKey}-${dtc.code}`;
+                    const ff = freezeFrames[ffKey];
+                    const ffLoading = ffLoadingKey === ffKey;
+                    return (
                     <li key={dtc.code} className="rounded bg-gray-100 px-2 py-1.5">
-                      <div>
-                        <span className="font-mono text-amber-900">{dtc.code}</span>{" "}
-                        {master[dtc.code]?.ru || dtc.description}
-                        {dtc.active ? "" : " · в памяти"}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono text-amber-900">{dtc.code}</span>{" "}
+                          {master[dtc.code]?.ru || dtc.description}
+                          {dtc.active ? "" : " · в памяти"}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy || phase !== "vehicle"}
+                          onClick={() => void readDtcFreezeFrame(ecu, dtc.code)}
+                          className="shrink-0 rounded border border-gray-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                        >
+                          {ffLoading ? "…" : "Стоп-кадр"}
+                        </button>
                       </div>
                       <div className="mt-0.5 text-[10px] leading-snug text-gray-500">
                         {dtc.remedy ?? remedyForDtcCode(dtc.code)}
                       </div>
+                      {ff ? (
+                        <div className="mt-1.5 rounded border border-gray-200 bg-white p-2 text-[10px]">
+                          <div className="flex items-center justify-between gap-2 text-gray-500">
+                            <span className="font-semibold text-gray-800">
+                              Стоп-кадр {dtc.code} ({ff.protocol.toUpperCase()})
+                            </span>
+                            {ff.requestHex ? <span className="font-mono">{ff.requestHex}</span> : null}
+                          </div>
+                          {ff.readings.length > 0 ? (
+                            <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1">
+                              {ff.readings.map((item) => (
+                                <div key={item.id} className="min-w-0">
+                                  <dt className="truncate text-gray-500">{item.nameRu}</dt>
+                                  <dd className="font-mono font-semibold text-gray-900">
+                                    {item.value}
+                                    {item.unit ? ` ${item.unit}` : ""}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          ) : (
+                            <p className="mt-1 text-gray-500">{ff.note || "Данные стоп-кадра отсутствуют"}</p>
+                          )}
+                        </div>
+                      ) : null}
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               ) : null}
               <div className="mt-2 flex flex-wrap gap-2 text-xs">

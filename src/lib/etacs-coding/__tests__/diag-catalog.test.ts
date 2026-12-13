@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   describeCatalogDtcs,
+  freezeFrameForEcu,
   listCatalogVehicleMatches,
   matchCatalogVehicle,
   mutFunctionsForEcu,
@@ -402,7 +403,98 @@ describe("decodeCatalogSignal", () => {
 });
 
 describe("projectEcus", () => {
-  it("drops a zero response id", () => {
+  it("drops a zero response id and preserves protocolId/dtcComMethod when present", () => {
     expect(projectEcus(db.ecusByVehicle["1108740010"]!).some((ecu) => ecu.sysKey === 4)).toBe(false);
+    const projected = projectEcus({
+      ecus: [
+        {
+          sysKey: 99,
+          nameEn: "MPI/GDI/DIESEL",
+          nameRu: "Двигатель",
+          protocolId: "00010204",
+          dtcComMethod: 9,
+          txCanId: "0x7E0",
+          rxCanId: "0x7E8",
+          dtcMasterId: "05",
+        },
+      ],
+    });
+    expect(projected[0]?.protocolId).toBe("00010204");
+    expect(projected[0]?.dtcComMethod).toBe(9);
+  });
+});
+
+describe("freezeFrameForEcu", () => {
+  it("projects Freeze Frame signals (0x02 / 0x12 / 0x19 / 0x21 / 0x22) with blockNo and scales", () => {
+    useDiagDb({
+      ecusByVehicle: {
+        "1108740010": {
+          vkey: "1108740010",
+          nameEn: "PAJERO SPORT III",
+          nameRu: "Pajero Sport III",
+          ecus: [
+            {
+              sysKey: 2,
+              nameEn: "MPI/GDI/DIESEL",
+              nameRu: "Двигатель",
+              txCanId: "0x7E0",
+              rxCanId: "0x7E8",
+              dtcMasterId: "05",
+              variants: [{ exdfFile: "GAS.exdf", diagVersions: [{ diagVersionHex: "0x0001", skey: "10022701" }] }],
+            },
+          ],
+        },
+      },
+      ecuDefinitions: {
+        "GAS.exdf": {
+          profiles: {
+            "10022701": {
+              skey: "10022701",
+              dataList: [
+                {
+                  itemNo: 1,
+                  nameEn: "RPM",
+                  nameRu: "Обороты",
+                  udsServiceId: "0x21",
+                  localId: "0x01",
+                  bytePos: 2,
+                  byteLen: 2,
+                },
+              ],
+              freezeFrameData: [
+                {
+                  itemNo: 10,
+                  blockNo: 0,
+                  nameEn: "Coolant temp (FF)",
+                  nameRu: "Темп. ОЖ (стоп-кадр)",
+                  udsServiceId: "0x12",
+                  localId: "0x05",
+                  unitRu: "°C",
+                  bytePos: 2,
+                  byteLen: 1,
+                  byteOrder: 2,
+                  codeType: 3,
+                  signed: false,
+                  factor: 1,
+                  offset: -40,
+                  decimals: 0,
+                  scales: [
+                    { lowBound: 0, upBound: 254, factor: 1, offset: -40 },
+                    { lowBound: 255, upBound: 255, factor: 1, offset: 0, textEn: "Open", textRu: "Обрыв" },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const ff = freezeFrameForEcu("1108740010", 2);
+    expect(ff?.signals).toHaveLength(1);
+    const sig = ff!.signals[0]!;
+    expect(sig.service).toBe(0x12);
+    expect(sig.blockNo).toBe(0);
+    expect(decodeCatalogSignal(sig, [0x05, 130])?.text).toBe("90");
+    expect(decodeCatalogSignal(sig, [0x05, 255])?.text).toBe("Обрыв");
   });
 });

@@ -14,16 +14,23 @@ export interface MitsubishiCatalogMutExecutionResult {
   responseHex?: string | null;
 }
 
+const UDS_16BIT_DID_SIDS = new Set([0x22, 0x2e, 0x2f]);
+
 export function buildCatalogMutRequestHex(
   step: Pick<CatalogMutStep, "udsServiceId" | "localId" | "reqMsg">,
   uploadHex?: string,
 ): string | null {
   const sid = step.udsServiceId;
   if (sid == null || sid < 0 || sid > 0xff) return null;
-  const lid =
-    step.localId != null && step.localId >= 0 ? step.localId.toString(16).padStart(2, "0") : "";
   const body = (uploadHex ?? step.reqMsg).replace(/\s+/g, "").replace(/^0x/i, "");
   const sidHex = sid.toString(16).padStart(2, "0");
+  if (UDS_16BIT_DID_SIDS.has(sid)) {
+    const did =
+      step.localId != null && step.localId >= 0 ? step.localId.toString(16).padStart(4, "0") : "";
+    return `${sidHex}${did}${body}`;
+  }
+  const lid =
+    step.localId != null && step.localId >= 0 ? step.localId.toString(16).padStart(2, "0") : "";
   if (sid === 0x21 || sid === 0x30 || sid === 0x31 || sid === 0x32 || sid === 0x33) {
     return `${sidHex}${lid}${body}`;
   }
@@ -33,52 +40,111 @@ export function buildCatalogMutRequestHex(
   return body.length > 0 ? `${sidHex}${body}` : sidHex;
 }
 
+/**
+ * Builds the standard `returnControlToECU` (0x00) stop frame for KWP 0x30 or UDS 0x2F actuators.
+ */
+export function buildCatalogMutStopRequestHex(
+  step: Pick<CatalogMutStep, "udsServiceId" | "localId">,
+): string | null {
+  const sid = step.udsServiceId;
+  if (step.localId == null || step.localId < 0) return null;
+  if (sid === 0x2f) {
+    return `2f${step.localId.toString(16).padStart(4, "0")}00`;
+  }
+  if (sid === 0x30) {
+    return `30${step.localId.toString(16).padStart(2, "0")}00`;
+  }
+  return null;
+}
+
+export interface ExecuteCatalogMutStepOptions {
+  txCanId: string;
+  rxCanId: string;
+  step: CatalogMutStep;
+  uploadHex?: string;
+  /** True when the ECU uses UDS (10 03 / 2F / 3E 00) instead of MMC KWP-CAN (10 92 / 30). */
+  preferUds?: boolean;
+  /** Interactive hold loop: while returning false, keeps sending TesterPresent until stopped or maxHoldMs elapses. */
+  shouldStop?: () => boolean;
+  /** Maximum safety hold duration in ms for interactive actuator tests (default 15 000 ms). */
+  maxHoldMs?: number;
+  /** Periodic callback with elapsed seconds during interactive actuator hold. */
+  onHoldTick?: (elapsedSec: number) => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
 export async function executeCatalogMutStep(
   elm: Elm327Client,
-  options: {
-    txCanId: string;
-    rxCanId: string;
-    step: CatalogMutStep;
-    uploadHex?: string;
-    sleep?: (ms: number) => Promise<void>;
-  },
+  options: ExecuteCatalogMutStepOptions,
 ): Promise<MitsubishiCatalogMutExecutionResult> {
   const tx = Number.parseInt(options.txCanId, 16);
   const rx = Number.parseInt(options.rxCanId, 16);
   const requestHex = buildCatalogMutRequestHex(options.step, options.uploadHex);
   if (!requestHex) {
-    throw new Error(`Не удалось собрать KWP-кадр для «${options.step.nameRu}»`);
+    throw new Error(`Не удалось собрать диагностический кадр для «${options.step.nameRu}»`);
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const steps: string[] = [];
-  await openMitsubishiKwpSession(elm, tx, rx, "1092");
-  steps.push(`${options.txCanId}→${options.rxCanId}: сессия 10 92`);
-
   const sid = options.step.udsServiceId ?? 0x30;
-  const raw = await elm.sendPayload(requestHex, options.step.udsServiceId === 0x3b ? 8_000 : 3_000);
+  const useUdsSession = Boolean(options.preferUds || UDS_16BIT_DID_SIDS.has(sid));
+  const openSessionCmd = useUdsSession ? "1003" : "1092";
+  const closeSessionCmd = useUdsSession ? "1001" : "1081";
+  const steps: string[] = [];
+
+  await openMitsubishiKwpSession(elm, tx, rx, openSessionCmd);
+  steps.push(`${options.txCanId}→${options.rxCanId}: сессия ${useUdsSession ? "10 03 (UDS)" : "10 92 (KWP)"}`);
+
+  const raw = await elm.sendPayload(requestHex, sid === 0x3b ? 8_000 : 3_000);
   const cleanRaw = raw.replace(/>/g, "").replace(/\s+/g, " ").trim();
   steps.push(`Запрос ${requestHex.slice(0, 40)}${requestHex.length > 40 ? "…" : ""} → ${cleanRaw.slice(0, 240)}`);
   const parsed = parseUdsResponse(raw, sid);
-
-  if (sid === 0x30 && options.step.udsServiceId === 0x30) {
-    await sleep(2_500);
-    try {
-      const pollLid = options.step.localId ?? 0x01;
-      const pollHex = `3001${pollLid.toString(16).padStart(2, "0")}`;
-      const rawPoll = await elm.sendPayload(pollHex, 2_000);
-      steps.push(`Статус ${pollHex} → ${rawPoll.replace(/>/g, "").replace(/\s+/g, " ").trim().slice(0, 120)}`);
-    } catch {
-      /* optional */
-    }
-  }
-
   const success = parsed.kind === "positive";
+
   if (!success && parsed.kind === "negative") {
     steps.push(`Отказ: ${parsed.nrcText ?? "NRC"}`);
   }
 
+  const isActuator = (sid === 0x30 || sid === 0x2f) && options.step.actType !== 2 && options.step.actType !== 4;
+  if (success && isActuator) {
+    const stopHex = buildCatalogMutStopRequestHex(options.step);
+    if (options.shouldStop) {
+      const maxHoldMs = Math.max(1_000, options.maxHoldMs ?? 15_000);
+      const startedAt = Date.now();
+      let lastTickSec = 0;
+      options.onHoldTick?.(0);
+      while (!options.shouldStop() && Date.now() - startedAt < maxHoldMs) {
+        await sleep(500);
+        if (options.shouldStop()) break;
+        const elapsedMs = Date.now() - startedAt;
+        const elapsedSec = Math.floor(elapsedMs / 1000);
+        if (elapsedSec > lastTickSec) {
+          lastTickSec = elapsedSec;
+          options.onHoldTick?.(elapsedSec);
+          if (elapsedSec % 2 === 0) {
+            try {
+              await elm.sendPayload("3E00", 800);
+            } catch {
+              /* ignore keepalive hiccup */
+            }
+          }
+        }
+      }
+      steps.push(`Удержание завершено (${Math.round((Date.now() - startedAt) / 1000)} с)`);
+    } else {
+      await sleep(2_500);
+    }
+
+    if (stopHex) {
+      try {
+        const rawStop = await elm.sendPayload(stopHex, 2_000);
+        steps.push(`Стоп ${stopHex} → ${rawStop.replace(/>/g, "").replace(/\s+/g, " ").trim().slice(0, 120)}`);
+      } catch {
+        /* optional */
+      }
+    }
+  }
+
   try {
-    await elm.sendPayload("1081", 700);
+    await elm.sendPayload(closeSessionCmd, 700);
   } catch {
     /* leave session */
   }
