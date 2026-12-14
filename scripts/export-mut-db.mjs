@@ -414,7 +414,12 @@ function parseEcuExdf(entry) {
       "63",
       "7",
       "77",
+      // Dealer online PIN / multi-ECU security wizards (not single-frame Special Functions)
+      "10908",
+      "11008",
     ]);
+
+    const HAS_JAPANESE_OR_DEV = /^Func ID:|[\u3040-\u30ff\u4e00-\u9faf]/;
 
     function buildFullHex(q) {
       if (!q?.udsServiceId) return "";
@@ -460,7 +465,7 @@ function parseEcuExdf(entry) {
         (hasItemName && itemNames.get(it.iid)) ||
         (it.gid && groupNames.get(it.gid)) ||
         groupNames.get(grpId) || { en: it.iid || grpId, ru: it.iid || grpId };
-      if (!tr.en || tr.en === "NON") return null;
+      if (!tr.en || tr.en === "NON" || HAS_JAPANESE_OR_DEV.test(tr.en) || HAS_JAPANESE_OR_DEV.test(tr.ru)) return null;
       const { reqMsg: _req, inputParam: _ip, ...rest } = it.q;
       return {
         itemNo: it.no,
@@ -468,6 +473,40 @@ function parseEcuExdf(entry) {
         nameRu: tr.ru,
         ...rest,
       };
+    }
+
+    function extractFileBackupStep(funcBody) {
+      const { groups } = parseGroups(funcBody);
+      let readQ = null;
+      let writeQ = null;
+      for (const { rawItems } of groups) {
+        for (const it of rawItems) {
+          if (!it.q?.udsServiceId || it.q.localId == null) continue;
+          if (!readQ && (it.q.udsServiceId === "0x21" || it.q.udsServiceId === "0x22" || it.q.udsServiceId === "0x1A")) {
+            readQ = it.q;
+          }
+          if (!writeQ && (it.q.udsServiceId === "0x3B" || it.q.udsServiceId === "0x2E")) {
+            writeQ = it.q;
+          }
+        }
+      }
+      if (!readQ && !writeQ) return [];
+      const expectedBytes = writeQ?.reqMsg ? Math.floor(writeQ.reqMsg.replace(/\s+/g, "").length / 2) : 0;
+      return [
+        {
+          itemNo: 1,
+          nameEn: "Read / Write calibration file (Changed ECU)",
+          nameRu: "Считать / записать файл калибровки (замена БУ)",
+          udsServiceId: writeQ?.udsServiceId || readQ?.udsServiceId,
+          localId: writeQ?.localId || readQ?.localId,
+          reqMsg: writeQ?.reqMsg || "",
+          fileBackup: {
+            ...(readQ ? { readServiceId: readQ.udsServiceId, readLocalId: readQ.localId } : {}),
+            ...(writeQ ? { writeServiceId: writeQ.udsServiceId, writeLocalId: writeQ.localId } : {}),
+            expectedBytes,
+          },
+        },
+      ];
     }
 
     function extractFunctionSteps(funcBody, defaultService, isActuator = false) {
@@ -514,7 +553,7 @@ function parseEcuExdf(entry) {
               (hasItemName && itemNames.get(it.iid)) ||
               (it.gid && groupNames.get(it.gid)) ||
               groupNames.get(grpId) || { en: it.iid || grpId, ru: it.iid || grpId };
-            if (!tr.en || tr.en === "NON") continue;
+            if (!tr.en || tr.en === "NON" || HAS_JAPANESE_OR_DEV.test(tr.en) || HAS_JAPANESE_OR_DEV.test(tr.ru)) continue;
             const dedupKey = `${it.q.udsServiceId}:${it.q.localId}:${it.q.reqMsg}:${tr.en}`;
             if (seenKeys.has(dedupKey)) continue;
             seenKeys.add(dedupKey);
@@ -584,8 +623,8 @@ function parseEcuExdf(entry) {
     for (const fm of sblock.matchAll(/<function fid="(\d+)">([\s\S]*?)<\/function>/g)) {
       const fid = fm[1];
       const fidNum = Number(fid);
-      if (NON_SPECIAL_FIDS.has(fid) || fidNum % 100 === 49) continue;
-      const items = extractFunctionSteps(fm[2], "0x31");
+      if (NON_SPECIAL_FIDS.has(fid) || fidNum % 100 === 49 || fidNum >= 70000) continue;
+      const items = fid === "10008" ? extractFileBackupStep(fm[2]) : extractFunctionSteps(fm[2], "0x31");
       if (items.length === 0) continue;
       specialFunctions.push({ fid: fidNum, items });
     }

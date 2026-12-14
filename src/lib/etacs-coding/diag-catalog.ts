@@ -98,6 +98,14 @@ interface RawMutInputParam {
   options: Array<{ value: number; en?: string; ru?: string }>;
 }
 
+interface RawMutFileBackup {
+  readServiceId?: string | null;
+  readLocalId?: string | null;
+  writeServiceId?: string | null;
+  writeLocalId?: string | null;
+  expectedBytes?: number;
+}
+
 interface RawMutItem {
   itemNo: number;
   nameEn?: string;
@@ -111,6 +119,7 @@ interface RawMutItem {
   actType?: number;
   inputParam?: RawMutInputParam;
   monitorSignals?: RawSignal[];
+  fileBackup?: RawMutFileBackup;
 }
 
 interface RawSpecialFunction {
@@ -166,6 +175,14 @@ export interface CatalogMutInputParam {
   options: CatalogSignalEnum[];
 }
 
+export interface CatalogMutFileBackup {
+  readServiceId?: number;
+  readLocalId?: number;
+  writeServiceId?: number;
+  writeLocalId?: number;
+  expectedBytes: number;
+}
+
 export interface CatalogMutStep {
   id: string;
   itemNo: number;
@@ -184,6 +201,8 @@ export interface CatalogMutStep {
   inputParam?: CatalogMutInputParam;
   /** Linked monitor table signals (<group gid="1880001">) read & displayed alongside this action. */
   monitorSignals?: CatalogSignal[];
+  /** Calibration / learned value file Read & Write (MUT-III fid=10008, e.g. Camera 21 0D / 3B 0D). */
+  fileBackup?: CatalogMutFileBackup;
   /** Large 3B uploads from MUT (calibration / snapshot). */
   expectsBinaryUpload?: boolean;
 }
@@ -699,15 +718,18 @@ function fidName(profile: RawProfile, fid: number): { en: string; ru: string } {
   return { en: `Function ${fid}`, ru: `Функция ${fid}` };
 }
 
+const HIDDEN_SPECIAL_FIDS = new Set([10908, 11008]);
+const DEV_LABEL = /^Func ID:|[\u3040-\u30ff\u4e00-\u9faf]/;
+
 function projectMutStep(item: RawMutItem, skey: string, prefix: string, index = 0): CatalogMutStep | null {
   const service = parseHexByte(item.udsServiceId) ?? 0x30;
   const localId = parseHexByte(item.localId);
   const reqMsg = (item.reqMsg ?? "").replace(/\s+/g, "");
   // Drop menu-pointer rows from legacy exports that carry neither localId nor payload bytes.
-  if (!item.readOnly && localId == null && reqMsg.length === 0) return null;
+  if (!item.readOnly && !item.fileBackup && localId == null && reqMsg.length === 0) return null;
   const nameEn = (item.nameEn || "").trim();
   const nameRu = (item.nameRu || nameEn).trim();
-  if (nameEn === "NON" && nameRu === "NON") return null;
+  if ((nameEn === "NON" && nameRu === "NON") || DEV_LABEL.test(nameEn) || DEV_LABEL.test(nameRu)) return null;
   const stopReqHex = (item.stopReqHex ?? "").replace(/\s+/g, "");
   const hexLen = reqMsg.replace(/[^0-9a-f]/gi, "").length;
   const inputParam =
@@ -723,8 +745,18 @@ function projectMutStep(item: RawMutItem, skey: string, prefix: string, index = 
         }
       : undefined;
   const monitorSignals = (item.monitorSignals ?? [])
-    .map((sig) => projectSignal(sig, `${skey}-${prefix}-m`, [0x01, 0x06, 0x09, 0x0a, 0x1a, 0x21, 0x22]))
+    .map((sig) => projectSignal(sig, `${skey}-${prefix}-m`, [0x01, 0x06, 0x09, 0x0a, 0x1a, 0x21, 0x22, 0x33]))
     .filter((sig): sig is CatalogSignal => sig != null);
+  const fb = item.fileBackup;
+  const fileBackup = fb
+    ? {
+        ...(parseHexByte(fb.readServiceId) != null ? { readServiceId: parseHexByte(fb.readServiceId)! } : {}),
+        ...(parseHexByte(fb.readLocalId) != null ? { readLocalId: parseHexByte(fb.readLocalId)! } : {}),
+        ...(parseHexByte(fb.writeServiceId) != null ? { writeServiceId: parseHexByte(fb.writeServiceId)! } : {}),
+        ...(parseHexByte(fb.writeLocalId) != null ? { writeLocalId: parseHexByte(fb.writeLocalId)! } : {}),
+        expectedBytes: Number.isFinite(fb.expectedBytes) ? Math.max(0, fb.expectedBytes!) : 0,
+      }
+    : undefined;
   return {
     id: `${skey}-${prefix}-${item.itemNo}-${index}`,
     itemNo: item.itemNo,
@@ -739,7 +771,8 @@ function projectMutStep(item: RawMutItem, skey: string, prefix: string, index = 
     ...(item.actType != null ? { actType: item.actType } : {}),
     ...(inputParam ? { inputParam } : {}),
     ...(monitorSignals.length > 0 ? { monitorSignals } : {}),
-    ...(service === 0x3b && hexLen > 128 ? { expectsBinaryUpload: true } : {}),
+    ...(fileBackup ? { fileBackup } : {}),
+    ...(service === 0x3b && hexLen > 128 && !fileBackup ? { expectsBinaryUpload: true } : {}),
   };
 }
 
@@ -808,7 +841,9 @@ export function mutFunctionsForEcu(
   const actuatorTests = (best.actuatorTests ?? [])
     .map((item, idx) => projectMutStep(item, best.skey, "act", idx))
     .filter((step): step is CatalogMutStep => step != null);
-  const specialFunctions: CatalogMutFunctionGroup[] = (best.specialFunctions ?? []).map((group) => {
+  const specialFunctions: CatalogMutFunctionGroup[] = (best.specialFunctions ?? [])
+    .filter((group) => !HIDDEN_SPECIAL_FIDS.has(group.fid) && group.fid < 70000)
+    .map((group) => {
     const names = fidName(best, group.fid);
     const steps = (group.items ?? [])
       .map((item, idx) => projectMutStep(item, best.skey, `sf${group.fid}`, idx))

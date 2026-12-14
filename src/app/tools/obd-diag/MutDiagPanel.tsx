@@ -169,6 +169,8 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
   const [ffLoadingKey, setFfLoadingKey] = useState<string | null>(null);
   const [fcmStatus, setFcmStatus] = useState<FcmAlignmentStatus | null>(null);
   const [fcmNote, setFcmNote] = useState<string | null>(null);
+  const [openedSpecialId, setOpenedSpecialId] = useState<string | null>(null);
+  const [fileBackupNote, setFileBackupNote] = useState<string | null>(null);
   const [specialMonitorValues, setSpecialMonitorValues] = useState<Record<string, Record<string, string>>>({});
   const [specialInputValues, setSpecialInputValues] = useState<Record<string, number>>({});
 
@@ -610,6 +612,8 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
   const loadServiceEcuFunctions = async (ecu: CatalogEcu) => {
     if (!vehicle) return;
     setServiceEcuKey(ecu.sysKey);
+    setOpenedSpecialId(null);
+    setFileBackupNote(null);
     setServiceMutLoading(true);
     setServiceMutSkey(null);
     setServiceMutNote(null);
@@ -740,6 +744,116 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     }
   };
 
+  const readCalibrationFile = async (step: CatalogMutStep, ecu: CatalogEcu) => {
+    const fb = step.fileBackup;
+    if (!fb || fb.readServiceId == null || fb.readLocalId == null || phase !== "vehicle" || busy) return;
+    setBusy(true);
+    setError(null);
+    setFileBackupNote(null);
+    try {
+      const useUds = shouldPreferUdsOverKwp(ecu) || fb.readServiceId === 0x22;
+      try {
+        await session.sendUds("6", ecu.txCanId, ecu.rxCanId, useUds ? "10 03" : "10 92", false);
+      } catch {
+        /* optional */
+      }
+      const req =
+        fb.readServiceId === 0x22
+          ? `22 ${fb.readLocalId.toString(16).padStart(4, "0")}`
+          : `${fb.readServiceId.toString(16).padStart(2, "0")} ${fb.readLocalId.toString(16).padStart(2, "0")}`;
+      setStatus(`Чтение файла калибровки «${ecu.nameRu}» (${req.toUpperCase()})…`);
+      const { parsed } = await session.sendUds("6", ecu.txCanId, ecu.rxCanId, req, false);
+      if (parsed.kind !== "positive") {
+        const msg = parsed.kind === "negative" ? `Отказ блока: ${parsed.nrcText ?? "NRC"}` : "Нет ответа блока";
+        setFileBackupNote(msg);
+        setError(msg);
+        return;
+      }
+      const headerLen = fb.readServiceId === 0x22 ? 2 : 1;
+      const dataBytes = parsed.payload.slice(headerLen);
+      const blob = new Blob([new Uint8Array(dataBytes)], { type: "application/octet-stream" });
+      const link = document.createElement("a");
+      const safeName = ecu.nameEn.replace(/[^a-zA-Z0-9_-]+/g, "_").toLowerCase();
+      const fileName = `mut-calib-${safeName}-${vin || vehicle?.vkey || "ecu"}.bin`;
+      link.href = URL.createObjectURL(blob);
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(link.href);
+      const preview = dataBytes
+        .slice(0, 16)
+        .map((b) => b.toString(16).toUpperCase().padStart(2, "0"))
+        .join(" ");
+      const msg = `Файл ${fileName} сохранён (${dataBytes.length} байт · ${preview}${dataBytes.length > 16 ? " …" : ""})`;
+      setFileBackupNote(msg);
+      setStatus(msg);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось считать файл калибровки");
+    } finally {
+      try {
+        await session.sendUds("6", ecu.txCanId, ecu.rxCanId, shouldPreferUdsOverKwp(ecu) ? "10 01" : "10 81", false);
+      } catch {
+        /* ignore */
+      }
+      setBusy(false);
+    }
+  };
+
+  const writeCalibrationFile = async (step: CatalogMutStep, ecu: CatalogEcu) => {
+    const fb = step.fileBackup;
+    if (!fb || fb.writeServiceId == null || fb.writeLocalId == null || phase !== "vehicle" || busy) return;
+    const file = await new Promise<File | null>((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".bin,.dat,.cal,.hex";
+      input.onchange = () => resolve(input.files?.[0] ?? null);
+      input.click();
+    });
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length === 0) {
+      setError("Выбран пустой файл");
+      return;
+    }
+    if (fb.expectedBytes > 0 && bytes.length !== fb.expectedBytes) {
+      const proceedSize = window.confirm(
+        `Размер файла (${bytes.length} байт) отличается от ожидаемого для этого блока (${fb.expectedBytes} байт). Всё равно записать?`,
+      );
+      if (!proceedSize) return;
+    }
+    const confirmed = window.confirm(
+      `Записать файл калибровки «${file.name}» (${bytes.length} байт) в блок «${ecu.nameRu}» (${ecu.txCanId}→${ecu.rxCanId})?\n\nЗажигание должно быть ВКЛ, двигатель заглушен.`,
+    );
+    if (!confirmed) return;
+    const hexPayload = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    setBusy(true);
+    setError(null);
+    setFileBackupNote(null);
+    try {
+      setStatus(`Запись файла калибровки в «${ecu.nameRu}»…`);
+      const res = await session.runMitsubishiCatalogMutStep({
+        txCanId: ecu.txCanId,
+        rxCanId: ecu.rxCanId,
+        step: {
+          ...step,
+          udsServiceId: fb.writeServiceId,
+          localId: fb.writeLocalId,
+        },
+        uploadHex: hexPayload,
+        preferUds: shouldPreferUdsOverKwp(ecu) || fb.writeServiceId === 0x2e,
+      });
+      setMutResult(res);
+      const msg = res.success
+        ? `Файл «${file.name}» (${bytes.length} байт) успешно записан в блок.`
+        : `Запись файла отклонена блоком: ${res.steps[res.steps.length - 1] ?? "ошибка"}`;
+      setFileBackupNote(msg);
+      setStatus(msg);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось записать файл калибровки");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const serviceEcuProcedures = useMemo(() => {
     if (!serviceEcu) return [];
     const bySkey = serviceMutSkey
@@ -761,12 +875,65 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
     [serviceEcuProcedures],
   );
 
-  const serviceSpecialCount = useMemo(
-    () =>
-      serviceEcuSpecialProcs.length +
-      serviceMutSpecial.reduce((sum, g) => sum + g.steps.length, 0),
-    [serviceEcuSpecialProcs, serviceMutSpecial],
+  const coveredProcedureFids = useMemo(() => {
+    const set = new Set<number>();
+    if (isFcmServiceEcu) set.add(60000);
+    for (const proc of serviceEcuSpecialProcs) set.add(proc.fid);
+    return set;
+  }, [isFcmServiceEcu, serviceEcuSpecialProcs]);
+
+  const dedupedServiceSpecialGroups = useMemo(
+    () => filteredServiceSpecial.filter((group) => !coveredProcedureFids.has(group.fid)),
+    [filteredServiceSpecial, coveredProcedureFids],
   );
+
+  const specialMenuItems = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    const items: Array<
+      | { id: string; kind: "fcm_calibration"; titleRu: string; badge: string }
+      | { id: string; kind: "procedure"; titleRu: string; badge: string; proc: MitsubishiServiceProcedure }
+      | { id: string; kind: "group"; titleRu: string; badge: string; group: CatalogMutFunctionGroup }
+    > = [];
+    if (isFcmServiceEcu) {
+      const titleRu = "Калибровка радара ACC / FCM (Mode 1 / Mode 2 / Mode 3)";
+      if (!q || titleRu.toLowerCase().includes(q) || "обучение радар fcm".includes(q)) {
+        items.push({ id: "fcm-cal", kind: "fcm_calibration", titleRu, badge: "Калибровка" });
+      }
+    }
+    for (const proc of serviceEcuSpecialProcs) {
+      if (q && !`${proc.nameRu} ${proc.nameEn}`.toLowerCase().includes(q)) continue;
+      items.push({
+        id: `proc-${proc.id}`,
+        kind: "procedure",
+        titleRu: proc.nameRu,
+        badge: proc.kind === "calibration" ? "Калибровка" : proc.kind === "learning" ? "Обучение" : "Процедура",
+        proc,
+      });
+    }
+    for (const group of dedupedServiceSpecialGroups) {
+      const hasFileBackup = group.steps.some((s) => Boolean(s.fileBackup));
+      const allReadOnly = group.steps.every((s) => Boolean(s.readOnly));
+      const cleanTitle =
+        hasFileBackup
+          ? "Файл калибровки (считать / записать при замене БУ)"
+          : group.nameRu.replace(/^иниц\.$/i, "Инициализация").replace(/^обуч\.$/i, "Обучение").replace(/^пров\.$/i, "Проверка");
+      items.push({
+        id: `grp-${group.fid}`,
+        kind: "group",
+        titleRu: cleanTitle,
+        badge: hasFileBackup ? "Файл" : allReadOnly ? "Чтение" : `${group.steps.length}`,
+        group,
+      });
+    }
+    return items;
+  }, [isFcmServiceEcu, serviceEcuSpecialProcs, dedupedServiceSpecialGroups, serviceSearch]);
+
+  const openedSpecialEntry = useMemo(
+    () => specialMenuItems.find((item) => item.id === openedSpecialId) ?? null,
+    [specialMenuItems, openedSpecialId],
+  );
+
+  const serviceSpecialCount = specialMenuItems.length;
   const serviceActuatorCount = useMemo(
     () =>
       serviceEcuActuatorProcs.length +
@@ -1450,7 +1617,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
             {mutSpecial.map((group) => (
               <div key={group.fid} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
                 <h4 className="text-xs font-semibold text-gray-900">
-                  {group.nameRu} <span className="font-normal text-gray-500">(fid {group.fid})</span>
+                  {group.nameRu}
                 </h4>
                 <ul className="mt-2 space-y-2">
                   {group.steps.map((step) => (
@@ -1657,7 +1824,7 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                   type="search"
                   value={serviceSearch}
                   onChange={(event) => setServiceSearch(event.target.value)}
-                  placeholder="Название или fid…"
+                  placeholder="Поиск функции или теста…"
                   className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900"
                 />
               </label>
@@ -1672,184 +1839,204 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
           </div>
         ) : null}
 
-        {/* TAB 1: Special Function (MUT-III: calibrations, resets, learnings, fid=*08 / 60000 / 60001) */}
+        {/* TAB 1: Special Function — 2-level MUT-SW navigation (Menu -> Focused Function Screen) */}
         {serviceTab === "special" ? (
           <div className="space-y-2.5">
-            {isFcmServiceEcu ? (
-              <div className="space-y-2.5 rounded-xl border border-amber-400/80 bg-amber-50/50 p-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h4 className="text-xs font-bold text-gray-900">
-                      Калибровка радара ACC / FCM (Learning · fid 60000)
-                    </h4>
-                    <p className="mt-0.5 text-[11px] leading-snug text-gray-600">
-                      По бюллетеню MSB-16X35-001: ровная площадка, мишень MB993007 на 1070 мм по оси авто, зажигание ON (двигатель заглушен), сектор 5×2,5 м перед радаром свободен.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={phase !== "vehicle" || busy}
-                    onClick={() => void refreshFcmStatus()}
-                    className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-40"
-                  >
-                    Статус (21 07)
-                  </button>
-                </div>
-
-                <div className="grid gap-2 sm:grid-cols-3">
-                  {FCM_CALIBRATION_MODES.map((spec) => {
-                    const done =
-                      spec.mode === 1
-                        ? fcmStatus?.mode1Done
-                        : spec.mode === 2
-                          ? fcmStatus?.mode2Done
-                          : fcmStatus?.mode3Done;
-                    return (
-                      <div
-                        key={spec.mode}
-                        className={`flex flex-col justify-between gap-2 rounded-lg border p-2.5 ${
-                          done ? "border-emerald-400 bg-emerald-50/70" : "border-gray-200 bg-white"
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-bold text-gray-900">Mode {spec.mode}</span>
-                            <span
-                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                                done
-                                  ? "bg-emerald-600 text-white"
-                                  : fcmStatus
-                                    ? "bg-gray-200 text-gray-700"
-                                    : "bg-gray-100 text-gray-500"
-                              }`}
-                            >
-                              {done ? "Done" : fcmStatus ? "Not done" : spec.mirrorAngleRu}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[10px] leading-snug text-gray-600">{spec.hintRu}</p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={phase !== "vehicle" || busy}
-                          onClick={() => void runFcmMode(spec.mode)}
-                          className="w-full rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
-                        >
-                          Запустить Mode {spec.mode}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {fcmStatus ? (
-                  <div
-                    className={`rounded-lg border p-2.5 text-xs ${
-                      fcmStatus.outcome === "ok"
-                        ? "border-emerald-400 bg-emerald-50 text-emerald-950"
-                        : fcmStatus.outcome === "failed_8"
-                          ? "border-red-400 bg-red-50 text-red-950"
-                          : "border-amber-300 bg-white text-gray-900"
-                    }`}
-                  >
-                    <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
-                      <div>
-                        <div className="text-[10px] text-gray-500">Винт верт. (No.57)</div>
-                        <div className="font-mono text-sm font-bold">
-                          {fcmStatus.verticalScrewTurns > 0 ? "+" : ""}
-                          {fcmStatus.verticalScrewTurns.toFixed(2)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-gray-500">Винт гориз. (No.58)</div>
-                        <div className="font-mono text-sm font-bold">
-                          {fcmStatus.horizontalScrewTurns > 0 ? "+" : ""}
-                          {fcmStatus.horizontalScrewTurns.toFixed(2)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-gray-500">Угол верт. (измер.)</div>
-                        <div className="font-mono text-sm font-semibold">
-                          {fcmStatus.verticalMeasuredDeg != null ? `${fcmStatus.verticalMeasuredDeg}°` : "—"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-gray-500">Угол гориз. (измер.)</div>
-                        <div className="font-mono text-sm font-semibold">
-                          {fcmStatus.horizontalMeasuredDeg != null ? `${fcmStatus.horizontalMeasuredDeg}°` : "—"}
-                        </div>
-                      </div>
-                    </div>
-                    <p className="mt-2 text-[11px] font-medium">{fcmNote || fcmStatus.summaryRu}</p>
-                  </div>
-                ) : fcmNote ? (
-                  <p className="rounded-lg border border-gray-200 bg-white p-2 text-[11px] text-gray-700">
-                    {fcmNote}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-            {serviceEcu && serviceEcuSpecialProcs.length > 0 ? (
-              <div className="space-y-2 rounded-lg border border-amber-300/80 bg-amber-50/40 p-2.5">
-                <div className="text-[11px] font-semibold text-amber-950">
-                  Пошаговые процедуры с проверкой ({serviceEcuSpecialProcs.length})
-                </div>
-                <div className="space-y-2">
-                  {serviceEcuSpecialProcs
-                    .filter(
-                      (proc) =>
-                        !serviceSearch.trim() ||
-                        `${proc.nameRu} ${proc.nameEn} ${proc.fid}`
-                          .toLowerCase()
-                          .includes(serviceSearch.trim().toLowerCase()),
-                    )
-                    .map((proc) => (
-                      <ServiceProcedureCard
-                        key={proc.id}
-                        proc={proc}
-                        disabled={phase !== "vehicle" || busy}
-                        onRun={() => void runServiceProcedure(proc, serviceEcu)}
-                      />
-                    ))}
-                </div>
-              </div>
-            ) : null}
             {serviceMutLoading ? (
               <p className="text-xs text-gray-500">Загрузка Special Function блока…</p>
             ) : !serviceEcu ? (
               <p className="text-xs text-gray-500">Выберите автомобиль и блок управления.</p>
-            ) : filteredServiceSpecial.length === 0 && serviceEcuSpecialProcs.length === 0 ? (
-              <p className="text-xs text-gray-500">
-                {serviceSearch.trim()
-                  ? "По запросу ничего не найдено."
-                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Special Function.`}
-              </p>
-            ) : filteredServiceSpecial.length > 0 ? (
-              <div className="max-h-[28rem] space-y-2.5 overflow-y-auto pr-0.5">
-                {filteredServiceSpecial
-                  .filter((group) => !(isFcmServiceEcu && group.fid === 60000))
-                  .map((group) => (
-                  <div key={group.fid} className="rounded-lg border border-gray-200 bg-gray-50 p-2.5">
-                    <h4 className="text-xs font-semibold text-gray-900">
-                      {group.nameRu}{" "}
-                      <span className="font-mono text-[10px] font-normal text-gray-500">fid {group.fid}</span>
-                    </h4>
-                    <ul className="mt-2 space-y-2">
-                      {group.steps.map((step) => {
-                        const monVals = specialMonitorValues[step.id];
-                        const chosenInput =
-                          specialInputValues[step.id] ?? step.inputParam?.options[0]?.value;
+            ) : openedSpecialEntry ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-gray-200 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenedSpecialId(null);
+                      setFileBackupNote(null);
+                    }}
+                    className="rounded-lg border border-gray-300 bg-white px-2.5 py-1 text-xs font-semibold text-gray-800 hover:bg-gray-50"
+                  >
+                    ← Назад к списку
+                  </button>
+                  <span className="truncate text-xs font-semibold text-gray-900">{openedSpecialEntry.titleRu}</span>
+                </div>
+
+                {openedSpecialEntry.kind === "fcm_calibration" ? (
+                  <div className="space-y-2.5 rounded-xl border border-amber-400/80 bg-amber-50/50 p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h4 className="text-xs font-bold text-gray-900">
+                          Калибровка радара ACC / FCM (Mode 1 / Mode 2 / Mode 3)
+                        </h4>
+                        <p className="mt-0.5 text-[11px] leading-snug text-gray-600">
+                          По бюллетеню MSB-16X35-001: ровная площадка, мишень MB993007 на 1070 мм по оси авто, зажигание ON (двигатель заглушен), сектор 5×2,5 м перед радаром свободен.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={phase !== "vehicle" || busy}
+                        onClick={() => void refreshFcmStatus()}
+                        className="shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-40"
+                      >
+                        Статус (21 07)
+                      </button>
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {FCM_CALIBRATION_MODES.map((spec) => {
+                        const done =
+                          spec.mode === 1
+                            ? fcmStatus?.mode1Done
+                            : spec.mode === 2
+                              ? fcmStatus?.mode2Done
+                              : fcmStatus?.mode3Done;
                         return (
-                        <li key={step.id} className="space-y-2 rounded-lg border border-gray-200/80 bg-white p-2.5">
+                          <div
+                            key={spec.mode}
+                            className={`flex flex-col justify-between gap-2 rounded-lg border p-2.5 ${
+                              done ? "border-emerald-400 bg-emerald-50/70" : "border-gray-200 bg-white"
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-bold text-gray-900">Mode {spec.mode}</span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                    done
+                                      ? "bg-emerald-600 text-white"
+                                      : fcmStatus
+                                        ? "bg-gray-200 text-gray-700"
+                                        : "bg-gray-100 text-gray-500"
+                                  }`}
+                                >
+                                  {done ? "Done" : fcmStatus ? "Not done" : spec.mirrorAngleRu}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[10px] leading-snug text-gray-600">{spec.hintRu}</p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={phase !== "vehicle" || busy}
+                              onClick={() => void runFcmMode(spec.mode)}
+                              className="w-full rounded-lg border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+                            >
+                              Запустить Mode {spec.mode}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {fcmStatus ? (
+                      <div
+                        className={`rounded-lg border p-2.5 text-xs ${
+                          fcmStatus.outcome === "ok"
+                            ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                            : fcmStatus.outcome === "failed_8"
+                              ? "border-red-400 bg-red-50 text-red-950"
+                              : "border-amber-300 bg-white text-gray-900"
+                        }`}
+                      >
+                        <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                          <div>
+                            <div className="text-[10px] text-gray-500">Винт верт. (No.57)</div>
+                            <div className="font-mono text-sm font-bold">
+                              {fcmStatus.verticalScrewTurns > 0 ? "+" : ""}
+                              {fcmStatus.verticalScrewTurns.toFixed(2)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-gray-500">Винт гориз. (No.58)</div>
+                            <div className="font-mono text-sm font-bold">
+                              {fcmStatus.horizontalScrewTurns > 0 ? "+" : ""}
+                              {fcmStatus.horizontalScrewTurns.toFixed(2)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-gray-500">Угол верт. (измер.)</div>
+                            <div className="font-mono text-sm font-semibold">
+                              {fcmStatus.verticalMeasuredDeg != null ? `${fcmStatus.verticalMeasuredDeg}°` : "—"}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-gray-500">Угол гориз. (измер.)</div>
+                            <div className="font-mono text-sm font-semibold">
+                              {fcmStatus.horizontalMeasuredDeg != null ? `${fcmStatus.horizontalMeasuredDeg}°` : "—"}
+                            </div>
+                          </div>
+                        </div>
+                        <p className="mt-2 text-[11px] font-medium">{fcmNote || fcmStatus.summaryRu}</p>
+                      </div>
+                    ) : fcmNote ? (
+                      <p className="rounded-lg border border-gray-200 bg-white p-2 text-[11px] text-gray-700">
+                        {fcmNote}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : openedSpecialEntry.kind === "procedure" ? (
+                  <ServiceProcedureCard
+                    proc={openedSpecialEntry.proc}
+                    disabled={phase !== "vehicle" || busy}
+                    onRun={() => void runServiceProcedure(openedSpecialEntry.proc, serviceEcu)}
+                  />
+                ) : (
+                  <ul className="space-y-2">
+                    {openedSpecialEntry.group.steps.map((step) => {
+                      const monVals = specialMonitorValues[step.id];
+                      const chosenInput =
+                        specialInputValues[step.id] ?? step.inputParam?.options[0]?.value;
+                      if (step.fileBackup) {
+                        return (
+                          <li key={step.id} className="space-y-2.5 rounded-xl border border-gray-200 bg-gray-50 p-3">
+                            <div>
+                              <div className="text-xs font-bold text-gray-900">{step.nameRu}</div>
+                              <p className="mt-1 text-[11px] leading-snug text-gray-600">
+                                Используется при замене блока управления (например, блока кругового обзора / камеры): сначала считайте файл калибровки со старого блока и сохраните его, затем запишите этот файл в новый блок.
+                                {step.fileBackup.expectedBytes > 0
+                                  ? ` Ожидаемый размер: ${step.fileBackup.expectedBytes} байт.`
+                                  : ""}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {step.fileBackup.readServiceId != null ? (
+                                <button
+                                  type="button"
+                                  disabled={phase !== "vehicle" || busy}
+                                  onClick={() => void readCalibrationFile(step, serviceEcu)}
+                                  className="rounded-lg border border-gray-900 bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-gray-800 disabled:opacity-40"
+                                >
+                                  Считать и сохранить файл
+                                </button>
+                              ) : null}
+                              {step.fileBackup.writeServiceId != null ? (
+                                <button
+                                  type="button"
+                                  disabled={phase !== "vehicle" || busy}
+                                  onClick={() => void writeCalibrationFile(step, serviceEcu)}
+                                  className="rounded-lg border border-amber-700 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-40"
+                                >
+                                  Загрузить файл и записать
+                                </button>
+                              ) : null}
+                            </div>
+                            {fileBackupNote ? (
+                              <p className="rounded-lg border border-emerald-300 bg-emerald-50 p-2 font-mono text-[11px] text-emerald-950">
+                                {fileBackupNote}
+                              </p>
+                            ) : null}
+                          </li>
+                        );
+                      }
+                      return (
+                        <li key={step.id} className="space-y-2 rounded-lg border border-gray-200 bg-white p-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="min-w-0 flex-1 text-xs font-medium text-gray-800">
+                            <p className="min-w-0 flex-1 text-xs font-medium text-gray-900">
                               {step.nameRu || step.nameEn}
                               {step.readOnly ? (
                                 <span className="ml-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-normal text-gray-600">
                                   только чтение · {step.monitorSignals?.length ?? 0} парам.
                                 </span>
-                              ) : null}
-                              {step.expectsBinaryUpload ? (
-                                <span className="ml-1.5 text-[10px] text-amber-800">· файл .dat / snapshot</span>
                               ) : null}
                             </p>
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -1911,13 +2098,43 @@ export default function MutDiagPanel({ session, phase, section = "live", onShowL
                             </dl>
                           ) : null}
                         </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ))}
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
-            ) : null}
+            ) : specialMenuItems.length === 0 ? (
+              <p className="text-xs text-gray-500">
+                {serviceSearch.trim()
+                  ? "По запросу ничего не найдено."
+                  : `Для блока «${serviceEcu.nameRu}» в каталоге MUT нет Special Function.`}
+              </p>
+            ) : (
+              <ul className="divide-y divide-gray-200 overflow-hidden rounded-xl border border-gray-200 bg-white">
+                {specialMenuItems.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenedSpecialId(item.id);
+                        setFileBackupNote(null);
+                        setMutResult(null);
+                        setServiceResult(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition hover:bg-gray-50"
+                    >
+                      <span className="min-w-0 flex-1 text-xs font-medium text-gray-900">
+                        {item.titleRu}
+                      </span>
+                      <span className="shrink-0 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
+                        {item.badge}
+                      </span>
+                      <span className="shrink-0 text-xs text-gray-400">→</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         ) : null}
 
