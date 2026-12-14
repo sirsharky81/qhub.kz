@@ -39,6 +39,7 @@ import {
   type TpmsRoutineOptions,
 } from "./mitsubishi-tpms-register";
 import type { TpmsDidRecipe, TpmsRoutineResult } from "./mitsubishi-tpms-registration";
+import { parseSubaruDtcRead } from "./subaru-dtc";
 import {
   calibrateSubaruSteeringZero,
   executeSubaruServiceAction,
@@ -1641,7 +1642,7 @@ export class ObdBleSession {
     this.requireAdapter();
     await this.waitLeave();
     if (this.elm!.isMonitoring) throw new Error("Остановите CAN-монитор перед чтением ошибок");
-    const subaru = onlyBrand === "subaru" ? await import("./subaru-dtc") : null;
+    const subaru = onlyBrand === "subaru";
     await this.ensureUdsProfile(protocol);
 
     const targets: ModuleDtcTarget[] = catalogTargets?.length
@@ -1931,11 +1932,11 @@ export class ObdBleSession {
           }
         }
 
-        if (subaru) {
+        if (onlyBrand === "subaru") {
           const read = async (sid: 0x19 | 0x03, timeoutMs = 1_600) => {
             const command = sid === 0x19 ? "1902FF" : "03";
             const raw = await this.udsExchange(target.tx, target.rx, command, timeoutMs, target.nTaHex).catch(() => "");
-            return subaru.parseSubaruDtcRead(raw, target, sid);
+            return parseSubaruDtcRead(raw, target, sid);
           };
           if (target.nTaHex) {
             await this.elm?.sendCommand("ATSTFF", 1_000).catch(() => "");
@@ -2359,7 +2360,6 @@ export class ObdBleSession {
     this.requireAdapter();
     await this.waitLeave();
     await this.elm!.useUdsProfile(protocol);
-    const { parseSubaruDtcRead } = await import("./subaru-dtc");
     const readCodes = async (tx: number, rx: number): Promise<string[]> => {
       const raw = await this.udsExchange(tx, rx, "1902FF", 2_000);
       const result = parseSubaruDtcRead(raw, { rx });

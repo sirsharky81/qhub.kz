@@ -496,6 +496,8 @@ export function SubaruManualClient() {
   const [headerNote, setHeaderNote] = useState("");
   const [query, setQuery] = useState("");
   const [tocOpen, setTocOpen] = useState(false);
+  const [bannerExpanded, setBannerExpanded] = useState(false);
+  const [bannerHidden, setBannerHidden] = useState(false);
   const [pdfReady, setPdfReady] = useState(false);
   const [viewError, setViewError] = useState<string | null>(null);
   const [nav, setNav] = useState<{ span: PageSpan; page: number; key: number } | null>(null);
@@ -772,11 +774,11 @@ export function SubaruManualClient() {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-gray-200 bg-white px-3 sm:px-4">
+      <header className="flex h-11 sm:h-14 shrink-0 items-center gap-2 sm:gap-3 border-b border-gray-200 bg-white px-2.5 sm:px-4">
         <QHubBrandLink />
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold">Мануал Outback 2024</div>
-          <div className="truncate text-[11px] text-gray-500">repair + wiring</div>
+          <div className="truncate text-xs sm:text-sm font-semibold">Мануал Outback 2024</div>
+          <div className="hidden sm:block truncate text-[11px] text-gray-500">repair + wiring</div>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <button
@@ -860,12 +862,12 @@ export function SubaruManualClient() {
           </aside>
 
           <main className="flex min-w-0 flex-1 flex-col">
-            <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 bg-white px-3 py-2">
-              <button type="button" onClick={() => goTo(page - 1)} className="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold">
+            <div className="flex items-center gap-1.5 sm:gap-2 border-b border-gray-200 bg-white px-2.5 sm:px-3 py-1.5">
+              <button type="button" onClick={() => goTo(page - 1)} className="shrink-0 rounded-lg border border-gray-200 px-2 sm:px-2.5 py-1 text-xs font-semibold">
                 ←
               </button>
               <form
-                className="flex items-center gap-1 text-xs"
+                className="flex shrink-0 items-center gap-1 text-xs"
                 onSubmit={(event) => {
                   event.preventDefault();
                   const data = new FormData(event.currentTarget);
@@ -877,36 +879,60 @@ export function SubaruManualClient() {
                   key={page}
                   defaultValue={page}
                   inputMode="numeric"
-                  className="w-16 rounded-lg border border-gray-200 px-2 py-1 text-center font-mono"
+                  className="w-14 sm:w-16 rounded-lg border border-gray-200 px-1.5 sm:px-2 py-1 text-center font-mono"
                 />
                 <span className="text-gray-500">/ {index.pageCount}</span>
               </form>
-              <button type="button" onClick={() => goTo(page + 1)} className="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-semibold">
+              <button type="button" onClick={() => goTo(page + 1)} className="shrink-0 rounded-lg border border-gray-200 px-2 sm:px-2.5 py-1 text-xs font-semibold">
                 →
               </button>
-              <span className="min-w-0 truncate text-[11px] text-gray-500">
+              <span className="min-w-0 flex-1 truncate text-[11px] text-gray-500">
                 {nav ? `${nav.span.title} · стр. ${nav.span.start}–${nav.span.end}` : "Открываю главу"}
               </span>
-              {viewError ? <span className="text-[11px] text-red-700">{viewError}</span> : null}
+              {viewError ? <span className="shrink-0 text-[11px] text-red-700">{viewError}</span> : null}
             </div>
 
-            {dtcParam ? (
-              <div className="border-b border-blue-100 bg-blue-50 px-3 py-2">
-                <div className="text-xs font-semibold text-blue-950">
-                  Код {dtcParam}
-                  {moduleParam ? ` · блок ${moduleParam}` : ""}
+            {dtcParam && !bannerHidden ? (
+              <div className="shrink-0 border-b border-blue-100 bg-blue-50 px-2.5 sm:px-3 py-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 truncate text-xs font-semibold text-blue-950">
+                    Код {dtcParam}
+                    {moduleParam ? ` · ${moduleParam}` : ""}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {dtcHits.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setBannerExpanded((v) => !v)}
+                        className="rounded-md border border-blue-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-900"
+                      >
+                        {bannerExpanded ? "Скрыть ▴" : `Разделы (${Math.min(dtcHits.length, 6)}) ▾`}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label="Закрыть панель кода"
+                      onClick={() => setBannerHidden(true)}
+                      className="rounded-md px-1.5 py-0.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
                 {dtcHits.length === 0 ? (
                   <p className="mt-1 text-[11px] text-blue-900">
                     В указателе мануала нет отдельной процедуры для этого кода. Поиск по оглавлению слева.
                   </p>
-                ) : (
-                  <div className="mt-1 flex flex-wrap gap-1.5">
+                ) : bannerExpanded ? (
+                  <div className="mt-1.5 max-h-44 overflow-y-auto flex flex-col sm:flex-row sm:flex-wrap gap-1">
                     {dtcHits.slice(0, 6).map((hit) => (
                       <button
                         key={`${hit.chapter}-${hit.page}`}
                         type="button"
-                        onClick={() => openPlace(hit.page)}
+                        onClick={() => {
+                          openPlace(hit.page);
+                          setBannerExpanded(false);
+                        }}
                         className={`rounded-md border px-2 py-1 text-left text-[11px] ${
                           hit.page === page
                             ? "border-blue-700 bg-blue-700 text-white"
@@ -914,31 +940,56 @@ export function SubaruManualClient() {
                         }`}
                       >
                         <span className="font-semibold">{hit.chapter}</span>
-                        <span className="mt-0.5 block">{hit.title}</span>
+                        <span className="mt-0.5 block">{hit.title} · стр. {hit.page}</span>
                       </button>
                     ))}
                   </div>
-                )}
+                ) : null}
               </div>
             ) : null}
 
-            {!dtcParam && procedureParam ? (
-              <div className="border-b border-emerald-100 bg-emerald-50 px-3 py-2">
-                <div className="text-xs font-semibold text-emerald-950">
-                  Процедура: {procedureParam}
-                  {moduleParam ? ` · блок ${moduleParam}` : ""}
+            {!dtcParam && procedureParam && !bannerHidden ? (
+              <div className="shrink-0 border-b border-emerald-100 bg-emerald-50 px-2.5 sm:px-3 py-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 truncate text-xs font-semibold text-emerald-950">
+                    {procedureParam}
+                    {moduleParam ? ` · ${moduleParam}` : ""}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {procedureHits.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setBannerExpanded((v) => !v)}
+                        className="rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-950"
+                      >
+                        {bannerExpanded ? "Скрыть ▴" : `Разделы (${Math.min(procedureHits.length, 6)}) ▾`}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label="Закрыть панель процедуры"
+                      onClick={() => setBannerHidden(true)}
+                      className="rounded-md px-1.5 py-0.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
                 {procedureHits.length === 0 ? (
                   <p className="mt-1 text-[11px] text-emerald-900">
                     В указателе мануала не найден точный раздел для этой процедуры. Используйте поиск слева.
                   </p>
-                ) : (
-                  <div className="mt-1 flex flex-wrap gap-1.5">
+                ) : bannerExpanded ? (
+                  <div className="mt-1.5 max-h-44 overflow-y-auto flex flex-col sm:flex-row sm:flex-wrap gap-1">
                     {procedureHits.slice(0, 6).map((hit) => (
                       <button
                         key={`${hit.kind}-${hit.page}-${hit.title}`}
                         type="button"
-                        onClick={() => (hit.kind === "outline" ? goTo(hit.page) : openPlace(hit.page))}
+                        onClick={() => {
+                          if (hit.kind === "outline") goTo(hit.page);
+                          else openPlace(hit.page);
+                          setBannerExpanded(false);
+                        }}
                         className={`rounded-md border px-2 py-1 text-left text-[11px] ${
                           hit.page === page
                             ? "border-emerald-700 bg-emerald-700 text-white"
@@ -952,7 +1003,7 @@ export function SubaruManualClient() {
                       </button>
                     ))}
                   </div>
-                )}
+                ) : null}
               </div>
             ) : null}
 
