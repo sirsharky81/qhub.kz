@@ -412,7 +412,9 @@ export function SubaruAllFaultsView({
                   <p className="mt-0.5 text-[11px] text-gray-500">{system.nameRu}</p>
                   <p className="mt-1 text-xs text-gray-600">
                     {status === "no_stored" ? "Проверены только сохранённые коды OBD, не все ошибки блока." :
-                      subaruReadError(status) ?? (report
+                      subaruReadError(status)
+                        ? `${subaruReadError(status)}${report?.rawStatus ? ` · ${report.rawStatus}` : ""}`
+                        : (report
                       ? report.responded
                         ? report.dtcs.length === 0
                           ? "Ошибок не обнаружено (0 DTC)"

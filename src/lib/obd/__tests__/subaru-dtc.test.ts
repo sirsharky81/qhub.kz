@@ -189,4 +189,26 @@ describe("Subaru session DTC results", () => {
     expect(sent).not.toContain("22F197");
     expect(sent).not.toContain("22F18E");
   });
+
+  it("opens 10 03 and retries 19 02 FF / 19 02 09 on SGP powertrain 7A2/7A3 when default session is silent", async () => {
+    const egi7a2 = wilderness.find((t) => t.key === "7A2")!;
+    const { session, sent } = offline({
+      "1902FF": ["NO DATA", "7F 19 12"],
+      "1003": ["50 03"],
+      "190209": ["59 02 FF"],
+    });
+    const [report] = await session.scanAllModuleDtcs("6", undefined, undefined, [egi7a2], "subaru");
+    expect(report).toMatchObject({ dtcReadStatus: "ok", responded: true, dtcs: [] });
+    expect(sent).toContain("1003");
+    expect(sent).toContain("190209");
+    expect(sent).toContain("1001");
+
+    // Header-prefixed indexed length (even length 7AA00B)
+    const hdrMulti = parseSubaruDtcRead("7AA 00B\r7AA 0:5902FF0D3812\r7AA 1:010D381428AAAA\r>", {
+      rx: 0x7aa,
+      dtcDbIds: [12111],
+    });
+    expect(hdrMulti.dtcReadStatus).toBe("ok");
+    expect(hdrMulti.dtcs).toHaveLength(2);
+  });
 });

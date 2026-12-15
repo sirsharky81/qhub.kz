@@ -1933,13 +1933,16 @@ export class ObdBleSession {
         }
 
         if (onlyBrand === "subaru") {
-          const read = async (sid: 0x19 | 0x03, timeoutMs = 1_600) => {
-            const command = sid === 0x19 ? "1902FF" : "03";
+          const read = async (sid: 0x19 | 0x03, timeoutMs = 1_600, maskHex = "FF") => {
+            const command = sid === 0x19 ? `1902${maskHex}` : "03";
             const raw = await this.udsExchange(target.tx, target.rx, command, timeoutMs, target.nTaHex).catch(() => "");
             return parseSubaruDtcRead(raw, target, sid);
           };
+          const isSgpPowertrain = !target.nTaHex && (target.tx === 0x7a2 || target.tx === 0x7a3);
+          let raisedAtst = false;
           if (target.nTaHex) {
             await this.elm?.sendCommand("ATSTFF", 1_000).catch(() => "");
+            raisedAtst = true;
           }
           // Default session first. Preserve an actual NRC if the retry is silent.
           const verifyStored = target.verifyMode03 && target.mode03Fallback && !target.nTaHex &&
@@ -1948,18 +1951,32 @@ export class ObdBleSession {
           let result = await read(dtcReadService, target.nTaHex ? 2_200 : 1_600);
           if (!verifyStored && (result.nrc === 0x78 || (result.dtcReadStatus === "incomplete" && result.nrc == null))) {
             await this.elm?.sendCommand("ATSTFF", 1_000).catch(() => "");
+            raisedAtst = true;
             const retryPending = await read(0x19, 2_400);
             if (retryPending.responded) result = retryPending;
-          } else if (!verifyStored && result.nrc != null && result.nrc !== 0x78) {
+          } else if (!verifyStored && ((result.nrc != null && result.nrc !== 0x78) || (isSgpPowertrain && result.dtcReadStatus !== "ok"))) {
             const raw10 = await this.udsExchange(target.tx, target.rx, "1003", 900, target.nTaHex).catch(() => "");
             const p10 = parseUdsResponse(raw10, 0x10);
             if (p10.kind === "positive" && p10.payload[0] === 0x03) {
               sessionOpened = true;
-              const retry = await read(0x19, 2_000);
+              if (isSgpPowertrain && !raisedAtst) {
+                await this.elm?.sendCommand("ATSTFF", 1_000).catch(() => "");
+                raisedAtst = true;
+              }
+              const retry = await read(0x19, isSgpPowertrain ? 2_400 : 2_000);
               if (retry.responded) result = retry;
+              if (result.dtcReadStatus !== "ok" && (isSgpPowertrain || result.nrc === 0x12 || result.nrc === 0x31)) {
+                for (const mask of ["09", "8F"]) {
+                  const alt = await read(0x19, 2_000, mask);
+                  if (alt.dtcReadStatus === "ok") {
+                    result = alt;
+                    break;
+                  }
+                }
+              }
             }
           }
-          if (target.nTaHex) {
+          if (raisedAtst) {
             await this.elm?.sendCommand("ATST64", 1_000).catch(() => "");
           }
           const allowMode03 = target.mode03Fallback ?? isObdPowertrain;

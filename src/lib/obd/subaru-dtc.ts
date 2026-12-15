@@ -37,13 +37,18 @@ type ReadResult = Pick<ModuleDtcReport, "dtcs" | "rawStatus" | "responded"> & {
 function readFrame(raw: string, rx: number, sid: number): number[] | null {
   const lines = raw.toUpperCase().replace(/SEARCHING\.*|>/g, "").split(/[\r\n]+/)
     .map((s) => s.replace(/\s/g, ""))
-    .filter((s) => s && s !== (sid === 0x19 ? "1902FF" : "03"));
+    .filter((s) => s && !(sid === 0x19 ? /^1902[0-9A-F]{2}$/.test(s) : s === "03"));
   if (!lines.length || /^(NODATA|UNABLETOCONNECT|CANERROR|STOPPED|\?)$/.test(lines[0]!)) return [];
 
   const header = rx.toString(16).toUpperCase().padStart(3, "0");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line.length > 3 && line.length % 2 && line.startsWith(header)) lines[i] = line.slice(3);
+    if (line.length > 3 && line.startsWith(header)) {
+      const rest = line.slice(3);
+      if (line.length % 2 === 1 || /^[0-9A-F]{3}$/.test(rest) || /^[0-9A-F]:/.test(rest)) {
+        lines[i] = rest;
+      }
+    }
   }
   const pending = sid === 0x19 ? "7F1978" : "7F0378";
   while (lines.length > 1 && (lines[0] === pending || lines[0] === `03${pending}`)) {
