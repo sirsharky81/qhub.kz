@@ -1933,10 +1933,9 @@ export class ObdBleSession {
         }
 
         if (onlyBrand === "subaru") {
-          // Exact SSM4 CMD_FhiCan.dll request: 19 02 AF (excludes testNotCompleted bits 0x10/0x40,
-          // preventing ECM 7A2 / TCM 7A3 from overflowing the adapter buffer with dozens of untested monitors).
-          const read = async (sid: 0x19 | 0x03, timeoutMs = 1_600, maskHex = "AF") => {
-            const command = sid === 0x19 ? `1902${maskHex}` : "03";
+          // Exact SSM4 CMD_FhiCan.dll request: 19 02 AF (excludes testNotCompleted bits 0x10/0x40).
+          const read = async (sid: 0x19 | 0x03, timeoutMs = 1_600) => {
+            const command = sid === 0x19 ? "1902AF" : "03";
             const raw = await this.udsExchange(target.tx, target.rx, command, timeoutMs, target.nTaHex).catch(() => "");
             return parseSubaruDtcRead(raw, target, sid);
           };
@@ -1967,15 +1966,6 @@ export class ObdBleSession {
               }
               const retry = await read(0x19, isSgpPowertrain ? 2_400 : 2_000);
               if (retry.responded) result = retry;
-              if (result.dtcReadStatus !== "ok" && (isSgpPowertrain || result.nrc === 0x12 || result.nrc === 0x31)) {
-                for (const mask of ["09", "FF"]) {
-                  const alt = await read(0x19, 2_000, mask);
-                  if (alt.dtcReadStatus === "ok") {
-                    result = alt;
-                    break;
-                  }
-                }
-              }
             }
           }
           if (raisedAtst) {
