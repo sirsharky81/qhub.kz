@@ -85,13 +85,13 @@ describe("Subaru session DTC results", () => {
 
   it("reads, clears and verifies a 2024 Wilderness module without a 2024 XML profile", async () => {
     const block = wilderness.find((t) => t.key === "7C4")!;
-    const { session, sent } = offline({ "1902FF": ["59 02 FF 94 A1 00 09", "59 02 FF"], "14FFFFFF": ["54"] });
+    const { session, sent } = offline({ "1902AF": ["59 02 FF 94 A1 00 09", "59 02 FF"], "14FFFFFF": ["54"] });
     const [report] = await session.scanAllModuleDtcs("6", undefined, undefined, [block], "subaru");
     expect(getSubaruBlockScanStatus(report)).toBe("current");
     const result = await clearAndVerifySubaruTarget(session, block, report, () => false);
     expect(getSubaruBlockScanStatus(result ?? undefined)).toBe("no_dtc");
-    expect(sent.filter((cmd) => ["1902FF", "14FFFFFF", "04"].includes(cmd)))
-      .toEqual(["1902FF", "14FFFFFF", "1902FF"]);
+    expect(sent.filter((cmd) => ["1902AF", "14FFFFFF", "04"].includes(cmd)))
+      .toEqual(["1902AF", "14FFFFFF", "1902AF"]);
   });
 
   it.each(["7E0", "7E1"])("uses only the stored-code service for an OBD-only response from %s", async (key) => {
@@ -101,15 +101,15 @@ describe("Subaru session DTC results", () => {
     expect(report).toMatchObject({ dtcReadService: 0x03, dtcs: [{ code: "P0171" }] });
     const result = await clearAndVerifySubaruTarget(session, block, report, () => false);
     expect(getSubaruBlockScanStatus(result ?? undefined)).toBe("no_stored");
-    expect(sent.filter((cmd) => ["1902FF", "14FFFFFF", "03", "04"].includes(cmd)))
-      .toEqual(["1902FF", "03", "04", "03"]);
+    expect(sent.filter((cmd) => ["1902AF", "14FFFFFF", "03", "04"].includes(cmd)))
+      .toEqual(["1902AF", "03", "04", "03"]);
   });
 
   it.each([
     ["NO DATA", "no_response"], ["59 02 FF", "ok"], ["7F 19 11", "unsupported"],
     ["7F 19 22", "refused"], ["7F 19 78", "incomplete"], ["59 02 FF 01", "incomplete"],
   ])("reports %s as %s", async (raw, dtcReadStatus) => {
-    const { session, sent } = offline({ "1902FF": [raw], "03": raw === "NO DATA" ? [] : ["43 00"] });
+    const { session, sent } = offline({ "1902AF": [raw], "03": raw === "NO DATA" ? [] : ["43 00"] });
     const reports = await session.scanAllModuleDtcs("6", undefined, undefined, [target], "subaru");
     expect(reports[0]).toMatchObject({ dtcReadStatus, dtcs: [], responded: raw !== "NO DATA" });
     expect(sent).not.toContain("07");
@@ -118,14 +118,14 @@ describe("Subaru session DTC results", () => {
   });
 
   it("preserves the NRC and closes the extended session on a silent retry", async () => {
-    const { session, sent } = offline({ "1902FF": ["7F 19 22"], "1003": ["50 03"] });
+    const { session, sent } = offline({ "1902AF": ["7F 19 22"], "1003": ["50 03"] });
     const [report] = await session.scanAllModuleDtcs("6", undefined, undefined, [target], "subaru");
     expect(report).toMatchObject({ dtcReadStatus: "refused", responded: true });
     expect(sent).toContain("1001");
   });
 
   it("decodes the target-specific dictionary after a successful retry", async () => {
-    const { session, sent } = offline({ "1902FF": ["7F 19 7E", "5902FF0D381401"], "1003": ["50 03"] });
+    const { session, sent } = offline({ "1902AF": ["7F 19 7E", "5902FF0D381401"], "1003": ["50 03"] });
     const [report] = await session.scanAllModuleDtcs("6", undefined, undefined, [target], "subaru");
     expect(report?.dtcs[0]).toMatchObject({ code: "P0D38-14", description: expect.stringContaining("на массу") });
     expect(sent).not.toContain("03");
@@ -155,7 +155,7 @@ describe("Subaru session DTC results", () => {
       "6", undefined, undefined, [{ ...target, mode03Fallback: false }], "subaru",
     );
     expect(report?.dtcReadStatus).toBe("no_response");
-    expect(sent).toEqual(["1902FF"]);
+    expect(sent).toEqual(["1902AF"]);
   });
 
   it("never enters or closes a KWP session for Subaru clear", async () => {
@@ -182,7 +182,7 @@ describe("Subaru session DTC results", () => {
 
     // 7F 19 78\rNO DATA followed by delayed positive response on retry, without 22F197/22F18E bleed
     const { session, sent } = offline({
-      "1902FF": ["7F 19 78\rNO DATA", "59 02 FF 0D 38 12 01"],
+      "1902AF": ["7F 19 78\rNO DATA", "59 02 FF 0D 38 12 01"],
     });
     const [report] = await session.scanAllModuleDtcs("6", undefined, undefined, [target], "subaru");
     expect(report).toMatchObject({ dtcReadStatus: "ok", dtcs: [{ code: "P0D38-12", active: true }] });
@@ -190,10 +190,10 @@ describe("Subaru session DTC results", () => {
     expect(sent).not.toContain("22F18E");
   });
 
-  it("opens 10 03 and retries 19 02 FF / 19 02 09 on SGP powertrain 7A2/7A3 when default session is silent", async () => {
+  it("opens 10 03 and retries 19 02 AF / 19 02 09 on SGP powertrain 7A2/7A3 when default session is silent", async () => {
     const egi7a2 = wilderness.find((t) => t.key === "7A2")!;
     const { session, sent } = offline({
-      "1902FF": ["NO DATA", "7F 19 12"],
+      "1902AF": ["NO DATA", "7F 19 12"],
       "1003": ["50 03"],
       "190209": ["59 02 FF"],
     });
