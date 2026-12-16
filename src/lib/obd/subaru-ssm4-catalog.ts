@@ -8362,21 +8362,44 @@ export function decodeSsm4SignalPayload(
 
   if (signal.decodeKind === "tpms-status") {
     const code = data[start]!;
-    const TPMS_FN_MAP: Record<number, string> = {
-      0x00: "— (ожидание)",
-      0x01: "LEARN (обучение)",
-      0x03: "LOW BAT (разряд батареи!)",
-      0x05: "OFF (спящий)",
-      0x07: "RE ME (тревога)",
-      0x0b: "WAKE (пробуждение)",
-      0x0f: "NORMAL (ОК)",
-      0x80: "NORMAL (ОК)",
-    };
-    const mapped =
-      signal.enums?.[code] ??
-      TPMS_FN_MAP[code] ??
-      `Код 0x${code.toString(16).padStart(2, "0").toUpperCase()}`;
-    return { text: mapped, numeric: code };
+    if (signal.enums?.[code] != null) {
+      return { text: signal.enums[code]!, numeric: null };
+    }
+    if (code === 0x00) {
+      return { text: "— (ожидание)", numeric: null };
+    }
+    // Official Subaru SGP TPMS 12073_DTM.xml DID $1021 bitfield (Service Manual TPM10221):
+    // bit7=Low Battery, bit6=Sensor Fail, bit5=LF Response, bit4=PAL in progress,
+    // bit3=Rolling Detection, bits2..0=Status code (0=Learn LF, 1=Press. change,
+    // 3=Off LF, 4/5=Position detect, 6=Normal driving, 7=Press. change done).
+    const lowBat = (code & 0x80) !== 0;
+    const sensorFail = (code & 0x40) !== 0;
+    const palInProgress = (code & 0x10) !== 0;
+    const rolling = (code & 0x08) !== 0;
+    const statusCode = code & 0x07;
+
+    const parts: string[] = [];
+    if (sensorFail) {
+      parts.push("Ошибка датчика");
+    } else {
+      parts.push(lowBat ? "АКБ разряжен!" : "АКБ OK");
+    }
+
+    if (palInProgress || statusCode === 4 || statusCode === 5) {
+      parts.push("Поиск позиции");
+    } else if (statusCode === 6) {
+      parts.push(rolling ? "Норма (движ.)" : "Норма");
+    } else if (statusCode === 0) {
+      parts.push("Обучение LF");
+    } else if (statusCode === 1 || statusCode === 7) {
+      parts.push("Изм. давления");
+    } else if (statusCode === 3) {
+      parts.push("Спящий (LF)");
+    } else if (rolling) {
+      parts.push("Движение");
+    }
+
+    return { text: parts.join(" · "), numeric: null };
   }
 
   let raw = 0;

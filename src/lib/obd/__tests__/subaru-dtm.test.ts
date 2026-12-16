@@ -89,6 +89,13 @@ describe("NA MY21/22 SSM4 monitor data", () => {
     expect(decode(ids[3], payload)?.text).toBe("0C0D0E0F");
     expect(decode(ids[3], payload.slice(0, -4))?.text).toBe("090A0B");
     expect(decode(ids[3], payload.slice(0, -1))).toBeNull();
+
+    // SGP TPMS 12073 DID $1021 bitfield (TPM10221): 0x0E=normal driving, 0x1C/0x1D=PAL position detect, 0x8E=low battery, 0x40=sensor fail
+    const flStatus = monitors("TPM", 12073).find((s) => s.addressOrDid === "1021" && s.byteIndex === 0)!;
+    expect(decode(flStatus, [0x10, 0x21, 0x0e, 0x0e, 0x0e, 0x0e])).toEqual({ text: "АКБ OK · Норма (движ.)", numeric: null });
+    expect(decode(flStatus, [0x10, 0x21, 0x1d, 0x1c, 0x1d, 0x1d])).toEqual({ text: "АКБ OK · Поиск позиции", numeric: null });
+    expect(decode(flStatus, [0x10, 0x21, 0x8e, 0x0e, 0x0e, 0x0e])).toEqual({ text: "АКБ разряжен! · Норма (движ.)", numeric: null });
+    expect(decode(flStatus, [0x10, 0x21, 0x40, 0x0e, 0x0e, 0x0e])).toEqual({ text: "Ошибка датчика · Обучение LF", numeric: null });
   });
 
   it("produces only distinct, readable UDS fields for every linked owner including hybrid blocks", () => {

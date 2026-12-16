@@ -110,6 +110,7 @@ export function SubaruBlockDetailView({
   );
   const [liveActive, setLiveActive] = useState(false);
   const [bigScreenOpen, setBigScreenOpen] = useState(false);
+  const [pressureUnit, setPressureUnit] = useState<"kpa" | "bar" | "psi">("kpa");
   const [liveStatusNote, setLiveStatusNote] = useState<string | null>(null);
   const [liveValues, setLiveValues] = useState<Record<string, { text: string; numeric: number | null }>>({});
   const [liveMinMax, setLiveMinMax] = useState<Record<string, { min: number; max: number }>>({});
@@ -1132,15 +1133,67 @@ export function SubaruBlockDetailView({
 
       {/* TAB 3: F3 Data Monitor */}
       {activeTab === "data-monitor" && (() => {
-        const monitorCards: LiveMetricCard[] = pickedSignals.map((sig) => {
+        const isKpaSignal = (sig: Ssm4SignalDef) => /^(?:кПа|kPa)$/i.test(sig.unit.trim());
+        const hasKpaSignals = pickedSignals.some(isKpaSignal);
+
+        // For TPMS, arrange 4-wheel groups in top-down vehicle layout:
+        // Row 1: FL (byte 0) | FR (byte 1)
+        // Row 2: RL (byte 3) | RR (byte 2)
+        const displayPickedSignals =
+          system.id === "sys-tpm"
+            ? (() => {
+                const ordered = [...pickedSignals];
+                for (let i = 0; i + 3 < ordered.length; i++) {
+                  const a = ordered[i]!;
+                  const b = ordered[i + 1]!;
+                  const c = ordered[i + 2]!;
+                  const d = ordered[i + 3]!;
+                  if (
+                    a.addressOrDid === b.addressOrDid &&
+                    a.addressOrDid === c.addressOrDid &&
+                    a.addressOrDid === d.addressOrDid &&
+                    a.byteIndex === 0 &&
+                    b.byteIndex === 1 &&
+                    c.byteIndex === 2 &&
+                    d.byteIndex === 3
+                  ) {
+                    // Swap RR (index 2) and RL (index 3) so left column = FL/RL, right column = FR/RR
+                    ordered[i + 2] = d;
+                    ordered[i + 3] = c;
+                    i += 3;
+                  }
+                }
+                return ordered;
+              })()
+            : pickedSignals;
+
+        const formatPressure = (kpa: number) => {
+          if (pressureUnit === "psi") return (kpa * 0.1450377).toFixed(1);
+          if (pressureUnit === "bar") return (kpa / 100).toFixed(2);
+          return kpa.toFixed(1);
+        };
+        const pressureUnitLabel =
+          pressureUnit === "psi" ? "PSI" : pressureUnit === "bar" ? "бар" : "кПа";
+
+        const monitorCards: LiveMetricCard[] = displayPickedSignals.map((sig) => {
+          const live = liveValues[sig.id];
           const mm = liveMinMax[sig.id];
+          const convertKpa = isKpaSignal(sig);
           const fmtBound = (v: number) =>
-            sig.decimals > 0 ? v.toFixed(sig.decimals) : String(Math.round(v));
+            convertKpa
+              ? formatPressure(v)
+              : sig.decimals > 0
+                ? v.toFixed(sig.decimals)
+                : String(Math.round(v));
+          const valueText =
+            convertKpa && live?.numeric != null
+              ? formatPressure(live.numeric)
+              : (live?.text ?? "—");
           return {
             id: sig.id,
             label: sig.nameRu || sig.nameEn,
-            value: liveValues[sig.id]?.text ?? "—",
-            unit: sig.unit,
+            value: valueText,
+            unit: convertKpa ? pressureUnitLabel : sig.unit,
             minText: mm ? fmtBound(mm.min) : null,
             maxText: mm ? fmtBound(mm.max) : null,
             highlight: liveActive,
@@ -1166,6 +1219,34 @@ export function SubaruBlockDetailView({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {hasKpaSignals && (
+                  <div
+                    role="group"
+                    aria-label="Единицы давления"
+                    className="inline-flex rounded-lg border border-gray-300 bg-gray-100 p-0.5 text-[11px] font-semibold"
+                  >
+                    {(
+                      [
+                        ["kpa", "кПа"],
+                        ["psi", "PSI"],
+                        ["bar", "бар"],
+                      ] as const
+                    ).map(([u, lbl]) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setPressureUnit(u)}
+                        className={`rounded-md px-2 py-1 transition ${
+                          pressureUnit === u
+                            ? "bg-gray-900 text-white shadow-2xs"
+                            : "text-gray-600 hover:text-gray-900"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={!ready || (busy && !liveActive) || pickedSignals.length === 0}

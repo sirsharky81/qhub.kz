@@ -34,8 +34,8 @@ export function LiveMetricCards({
               : "border-gray-200 bg-white shadow-sm"
           }`}
         >
-          <div className="truncate text-[10px] leading-tight text-gray-500">{p.label}</div>
-          <div className="mt-0.5 text-base font-semibold tabular-nums text-gray-900">
+          <div className="text-[11px] leading-snug text-gray-600 break-words">{p.label}</div>
+          <div className="mt-0.5 text-sm sm:text-base font-semibold tabular-nums text-gray-900 break-words">
             {p.value}{" "}
             <span className="text-xs font-normal text-gray-500">{p.unit}</span>
           </div>
