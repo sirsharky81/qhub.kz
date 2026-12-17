@@ -4,10 +4,11 @@ import type { ObdBleSession, ObdConnectionPhase } from "@/lib/obd/obd-session";
 import MutDiagPanel from "./MutDiagPanel";
 import { MitsubishiSteeringPanel } from "./MitsubishiSteeringPanel";
 import { MitsubishiTpmsPanel } from "./MitsubishiTpmsPanel";
+import { MitsubishiKosKeysPanel } from "./MitsubishiKosKeysPanel";
 import { SubaruSsmPanel } from "./SubaruSsmPanel";
 
 export type BrandDiagBrand = "subaru" | "mitsubishi";
-export type MitsubishiDiagView = "faults" | "ecu" | "service" | "steering" | "tpms";
+export type MitsubishiDiagView = "faults" | "ecu" | "service" | "steering" | "tpms" | "keys";
 
 interface Props {
   brand: BrandDiagBrand;
@@ -86,6 +87,9 @@ export function BrandDiagPanel({
             <SubTab active={mitsuView === "tpms"} onClick={() => onMitsuViewChange("tpms")}>
               Датчики TPMS
             </SubTab>
+            <SubTab active={mitsuView === "keys"} onClick={() => onMitsuViewChange("keys")}>
+              Ключи (KOS)
+            </SubTab>
           </div>
           {mitsuView === "steering" ? (
             <MitsubishiSteeringPanel
@@ -97,6 +101,8 @@ export function BrandDiagPanel({
             />
           ) : mitsuView === "tpms" ? (
             <MitsubishiTpmsPanel session={session} phase={phase} busy={busy} />
+          ) : mitsuView === "keys" ? (
+            <MitsubishiKosKeysPanel session={session} phase={phase} />
           ) : (
             <MutDiagPanel
               session={session}

@@ -13,6 +13,7 @@ import { MessengerPushDiagnosticsSection } from "@/components/admin/MessengerPus
 import { KzMapsModerationSection } from "@/components/admin/KzMapsModerationSection";
 import { EtacsAdminSection } from "@/components/admin/EtacsAdminSection";
 import { SubaruCodingWhitelistSection } from "@/components/admin/SubaruCodingWhitelistSection";
+import { MitsubishiKeysWhitelistSection } from "@/components/admin/MitsubishiKeysWhitelistSection";
 import { SubaruManualWhitelistSection } from "@/components/admin/SubaruManualWhitelistSection";
 import { SubaruVoiceSection } from "@/components/admin/SubaruVoiceSection";
 
@@ -35,7 +36,7 @@ export function AdminDashboard() {
   const [newPassword, setNewPassword] = useState("");
   const [pwdLoading, setPwdLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "apps" | "messenger" | "push" | "kzmaps" | "etacs" | "subaru" | "manual" | "voice"
+    "apps" | "messenger" | "push" | "kzmaps" | "etacs" | "subaru" | "mitsu-keys" | "manual" | "voice"
   >("apps");
 
   useEffect(() => {
@@ -116,6 +117,7 @@ export function AdminDashboard() {
             {activeTab === "kzmaps" && "Модерация предложенных мест KZ Maps."}
             {activeTab === "etacs" && "Управление тарифами, промокодами, заявками и разблокированными VIN в ETACS Coding."}
             {activeTab === "subaru" && "Whitelist номеров, которым разрешён вход в Subaru Coding."}
+            {activeTab === "mitsu-keys" && "Whitelist номеров, которым разрешена прописка ключей Mitsubishi (KOS) и удалённые комнаты."}
             {activeTab === "voice" && "Облачные пояснения для помощника Subaru Diagnostics."}
             {activeTab === "manual" && "Номера, которым открыт ремонт-мануал. Файл целиком не скачивается."}
           </p>
@@ -200,6 +202,15 @@ export function AdminDashboard() {
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab("mitsu-keys")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "mitsu-keys" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"
+          }`}
+        >
+          Mitsubishi Ключи
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab("voice")}
           className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             activeTab === "voice" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"
@@ -273,6 +284,8 @@ export function AdminDashboard() {
       {activeTab === "etacs" && <EtacsAdminSection />}
 
       {activeTab === "subaru" && <SubaruCodingWhitelistSection />}
+
+      {activeTab === "mitsu-keys" && <MitsubishiKeysWhitelistSection />}
 
       {activeTab === "voice" && <SubaruVoiceSection />}
 

@@ -18,6 +18,10 @@ export const ASSIST_STATUS_TEXT = {
   key_step: "Идёт прописка ключа. Не отключайте зажигание и vLinker",
   key_ok: "Шаг прописки ключа выполнен",
   key_fail: "Прописка ключа не удалась. Не отключайте зажигание и vLinker",
+  kos_existing_key: "Приложите РАБОЧИЙ (уже прописанный) ключ логотипом вплотную к кнопке START",
+  kos_new_key: "Уберите старый ключ и приложите НОВЫЙ ключ логотипом к кнопке START (60 секунд)",
+  kos_sync: "Идёт проверка KOS и синхронизация с ЭБУ двигателя. Не выключайте зажигание",
+  kos_done: "Прописка ключей завершена! Выключите зажигание на 5 сек и проверьте запуск и кнопки ЦЗ",
   res_step: "Идёт прописка RES. Не отключайте зажигание и vLinker",
   res_ok: "RES прописан",
   res_fail: "Прописка RES не удалась. Не отключайте зажигание и vLinker",
@@ -42,6 +46,9 @@ const WARN_CODES = new Set<AssistStatusCode>([
   "key_present",
   "key_step",
   "key_fail",
+  "kos_existing_key",
+  "kos_new_key",
+  "kos_sync",
   "res_step",
   "res_fail",
   "link_lost",
@@ -69,6 +76,7 @@ export function assistStatusTone(code: AssistStatusCode): "warn" | "ok" | "info"
     code === "write_ok" ||
     code === "clear_ok" ||
     code === "key_ok" ||
+    code === "kos_done" ||
     code === "res_ok" ||
     code === "adapter_online" ||
     code === "link_back" ||

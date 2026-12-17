@@ -36,8 +36,12 @@ async function readError(res: Response): Promise<string> {
   }
 }
 
-export async function createAssistRoom(): Promise<AssistSession> {
-  const res = await fetch("/api/subaru-assist/room", { method: "POST" });
+export async function createAssistRoom(scope: "subaru" | "mitsubishi-keys" = "subaru"): Promise<AssistSession> {
+  const res = await fetch("/api/subaru-assist/room", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope }),
+  });
   if (!res.ok) throw new Error(await readError(res));
   const body = (await res.json()) as AssistSession;
   return body;

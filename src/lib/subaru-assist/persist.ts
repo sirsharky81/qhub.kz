@@ -1,60 +1,67 @@
 import type { AssistSession } from "./client";
 
-const MASTER_KEY = "qhub:subaru-assist:master";
-const CLIENT_KEY = "qhub:subaru-assist:client";
+export type AssistRoomNamespace = "subaru" | "mitsubishi";
 
 export interface StoredAssistRoom {
   session: AssistSession;
   expiresAt: number;
 }
 
-function storageKey(role: "master" | "client"): string {
-  return role === "master" ? MASTER_KEY : CLIENT_KEY;
+function storageKey(role: "master" | "client", ns: AssistRoomNamespace = "subaru"): string {
+  const prefix = ns === "mitsubishi" ? "qhub:mitsubishi-assist" : "qhub:subaru-assist";
+  return `${prefix}:${role}`;
 }
 
-let memory: Record<"master" | "client", StoredAssistRoom | null> = {
-  master: null,
-  client: null,
-};
+const memory: Record<string, StoredAssistRoom | null> = {};
 
-export function loadAssistRoom(role: "master" | "client"): StoredAssistRoom | null {
-  const cached = memory[role];
+export function loadAssistRoom(
+  role: "master" | "client",
+  ns: AssistRoomNamespace = "subaru",
+): StoredAssistRoom | null {
+  const key = storageKey(role, ns);
+  const cached = memory[key];
   if (cached && cached.expiresAt > Date.now() && cached.session?.roomId && cached.session.accessToken) {
     return cached;
   }
   if (typeof localStorage === "undefined") return null;
   try {
-    const raw = localStorage.getItem(storageKey(role));
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredAssistRoom;
     if (!parsed?.session?.roomId || !parsed.session.accessToken || !parsed.session.memberId) return null;
     if (!parsed.expiresAt || parsed.expiresAt <= Date.now()) {
-      localStorage.removeItem(storageKey(role));
-      memory[role] = null;
+      localStorage.removeItem(key);
+      memory[key] = null;
       return null;
     }
-    memory[role] = parsed;
+    memory[key] = parsed;
     return parsed;
   } catch {
     return null;
   }
 }
 
-export function saveAssistRoom(role: "master" | "client", room: StoredAssistRoom): void {
-  memory[role] = room;
+export function saveAssistRoom(
+  role: "master" | "client",
+  room: StoredAssistRoom,
+  ns: AssistRoomNamespace = "subaru",
+): void {
+  const key = storageKey(role, ns);
+  memory[key] = room;
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(storageKey(role), JSON.stringify(room));
+    localStorage.setItem(key, JSON.stringify(room));
   } catch {
     /* the in-memory copy still keeps the room for this page */
   }
 }
 
-export function clearAssistRoom(role: "master" | "client"): void {
-  memory[role] = null;
+export function clearAssistRoom(role: "master" | "client", ns: AssistRoomNamespace = "subaru"): void {
+  const key = storageKey(role, ns);
+  memory[key] = null;
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.removeItem(storageKey(role));
+    localStorage.removeItem(key);
   } catch {
     /* ignore */
   }

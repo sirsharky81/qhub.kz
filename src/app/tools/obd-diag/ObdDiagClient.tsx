@@ -82,6 +82,7 @@ export default function ObdDiagClient({
     const param = searchParams.get("tab");
     if (param === "mitsu-sas" || param === "steering-mitsu") return "steering";
     if (param === "tpms" || param === "mitsu-tpms" || searchParams.get("view") === "tpms") return "tpms";
+    if (param === "keys" || param === "kos-keys" || searchParams.get("view") === "keys") return "keys";
     if (searchParams.get("view") === "steering") return "steering";
     if (searchParams.get("view") === "service") return "service";
     return "ecu";
